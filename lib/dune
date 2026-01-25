@@ -1,0 +1,16 @@
+(library
+ (name dataprep)
+ (public_name dataprep)
+ (libraries unix zip curl csv bigarray dune-site base stdio))
+
+(install
+ (package dataprep)
+ (section
+  (site
+   (dataprep data)))
+ (files
+  (../data/names.txt as names.txt)))
+
+(generate_sites_module
+ (module dataprep_sites)
+ (sites dataprep))
