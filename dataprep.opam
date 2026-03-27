@@ -21,6 +21,7 @@ depends: [
   "curl"
   "yojson"
   "pcre"
+  "uunf"
   "odoc" {with-doc}
 ]
 build: [

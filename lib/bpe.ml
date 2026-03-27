@@ -16,6 +16,8 @@ type normalizer =
   | No_normalizer
   | Prepend of string
   | Replace of { pattern : Pcre.regexp; content : string }
+  | NFC
+  | NFKC
   | Norm_sequence of normalizer list
 
 type decoder_config =
@@ -227,12 +229,93 @@ let rec apply_pre_tokenizer pt s =
   | Digits { individual_digits } ->
     if individual_digits then split_digits s
     else [s]
-  | Split { pattern; behavior; invert = _ } ->
-    let _ = behavior in
-    (* Split on pattern matches, keeping matched parts *)
-    let matches = regex_find_all pattern s in
-    if matches = [] then [s]
-    else matches
+  | Split { pattern; behavior; invert } ->
+    (* The Split pre-tokenizer splits text based on a regex pattern.
+       - behavior "Removed": matched segments are discarded (used as delimiters)
+       - behavior "Isolated": matched segments become their own tokens,
+         non-matching segments also become tokens
+       - behavior "MergedWithPrevious"/"MergedWithNext"/"Contiguous": other strategies
+       - invert: when true, swaps the roles of matched/unmatched segments *)
+    if String.length s = 0 then []
+    else begin
+      (* Find all matches with their positions *)
+      let matches = ref [] in
+      (try
+         let subs = Pcre.exec_all ~rex:pattern s in
+         Array.iter (fun m ->
+           let (start, stop) = Pcre.get_substring_ofs m 0 in
+           matches := (start, stop) :: !matches
+         ) subs
+       with Not_found -> ());
+      let matches = List.rev !matches in
+
+      (* Build list of (substring, is_match) segments *)
+      let segments = ref [] in
+      let pos = ref 0 in
+      List.iter (fun (start, stop) ->
+        if !pos < start then
+          segments := (String.sub s !pos (start - !pos), false) :: !segments;
+        segments := (String.sub s start (stop - start), true) :: !segments;
+        pos := stop
+      ) matches;
+      if !pos < String.length s then
+        segments := (String.sub s !pos (String.length s - !pos), false) :: !segments;
+      let segments = List.rev !segments in
+
+      (* Apply invert: swap matched/unmatched roles *)
+      let segments = if invert then
+        List.map (fun (text, is_match) -> (text, not is_match)) segments
+      else segments
+      in
+
+      (* Apply behavior *)
+      match behavior with
+      | "Removed" ->
+        (* Keep only non-matching segments *)
+        List.filter_map (fun (text, is_match) ->
+          if is_match then None
+          else if String.length text > 0 then Some text
+          else None
+        ) segments
+      | "Isolated" ->
+        (* Keep all non-empty segments *)
+        List.filter_map (fun (text, _) ->
+          if String.length text > 0 then Some text else None
+        ) segments
+      | "MergedWithPrevious" ->
+        (* Merge matched segments with the preceding non-matched segment *)
+        let rec merge_prev = function
+          | [] -> []
+          | [(text, _)] -> if String.length text > 0 then [text] else []
+          | (t1, m1) :: (t2, m2) :: rest ->
+            if m2 then merge_prev ((t1 ^ t2, m1) :: rest)
+            else begin
+              let hd = if String.length t1 > 0 then [t1] else [] in
+              hd @ merge_prev ((t2, m2) :: rest)
+            end
+        in
+        merge_prev segments
+      | "MergedWithNext" ->
+        (* Merge matched segments with the following non-matched segment *)
+        let rec merge_next = function
+          | [] -> []
+          | [(text, _)] -> if String.length text > 0 then [text] else []
+          | (t1, m1) :: (t2, m2) :: rest ->
+            if m1 then merge_next ((t1 ^ t2, m2) :: rest)
+            else begin
+              let hd = if String.length t1 > 0 then [t1] else [] in
+              hd @ merge_next ((t2, m2) :: rest)
+            end
+        in
+        merge_next segments
+      | "Contiguous" ->
+        (* Keep contiguous matching segments merged, contiguous non-matching merged *)
+        List.filter_map (fun (text, _) ->
+          if String.length text > 0 then Some text else None
+        ) segments
+      | other ->
+        failwith (Printf.sprintf "Unsupported Split behavior: %s" other)
+    end
   | Metaspace { replacement; prepend_scheme } ->
     metaspace_process ~replacement ~prepend_scheme [s]
   | Pre_sequence pres ->
@@ -313,6 +396,8 @@ let rec apply_normalizer norm s =
   | Prepend prefix -> prefix ^ s
   | Replace { pattern; content } ->
     Pcre.replace ~rex:pattern ~templ:content s
+  | NFC -> Uunf_string.normalize_utf_8 `NFC s
+  | NFKC -> Uunf_string.normalize_utf_8 `NFKC s
   | Norm_sequence norms ->
     List.fold_left (fun s' n -> apply_normalizer n s') s norms
 
@@ -463,9 +548,8 @@ let rec parse_normalizer json =
     | "Sequence" ->
       let normalizers = json |> member "normalizers" |> to_list in
       Norm_sequence (List.map parse_normalizer normalizers)
-    | "NFC" | "NFKC" ->
-      (* Deferred — for now, act as identity *)
-      No_normalizer
+    | "NFC" -> NFC
+    | "NFKC" -> NFKC
     | other ->
       failwith (Printf.sprintf "Unsupported normalizer type: %s" other)
 
