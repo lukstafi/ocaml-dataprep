@@ -35,6 +35,9 @@
   (camlzip
    (>= 1.11))
   csv
-  curl)
+  curl
+  yojson
+  pcre
+  uunf)
  (tags
   (datasets machine-learning mnist cifar tokenizer)))

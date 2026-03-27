@@ -19,6 +19,9 @@ depends: [
   "camlzip" {>= "1.11"}
   "csv"
   "curl"
+  "yojson"
+  "pcre"
+  "uunf"
   "odoc" {with-doc}
 ]
 build: [

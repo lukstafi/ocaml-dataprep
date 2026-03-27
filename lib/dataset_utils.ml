@@ -113,6 +113,39 @@ let download_file url dest_path =
       (try Sys.remove dest_path with Sys_error _ -> ());
       failwith (Printf.sprintf "Failed to download %s: %s" url msg)
 
+let download_file_with_headers ?(headers = []) url dest_path =
+  let dest_dir = Filename.dirname dest_path in
+  mkdir_p dest_dir;
+  Printf.printf "Attempting to download %s to %s\n%!" (Filename.basename url) dest_path;
+  let h = new Curl.handle in
+  h#set_url url;
+  h#set_followlocation true;
+  h#set_timeout 300;
+  h#set_useragent "ocaml-dataprep/0.1.0";
+  if headers <> [] then
+    h#set_httpheader headers;
+
+  let oc = open_out_bin dest_path in
+  let result =
+    try
+      h#set_writefunction (fun s ->
+          output_string oc s;
+          String.length s);
+      h#perform;
+      let code = h#get_responsecode in
+      if code >= 200 && code < 300 then Ok () else Error (Printf.sprintf "HTTP Error: %d" code)
+    with
+    | Curl.CurlException (_code, _, msg) -> Error (Printf.sprintf "Curl error: %s" msg)
+    | exn -> Error (Printf.sprintf "Download exception: %s" (Printexc.to_string exn))
+  in
+  close_out oc;
+  h#cleanup;
+  match result with
+  | Ok () -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
+  | Error msg ->
+      (try Sys.remove dest_path with Sys_error _ -> ());
+      failwith (Printf.sprintf "Failed to download %s: %s" url msg)
+
 let ensure_file url dest_path =
   if not (Sys.file_exists dest_path) then download_file url dest_path
   else Printf.printf "Found file %s.\n%!" dest_path
