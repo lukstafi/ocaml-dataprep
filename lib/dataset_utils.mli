@@ -24,6 +24,19 @@ val download_file : string -> string -> unit
     {2 Raises}
     - [Failure] on download or write error. *)
 
+val download_file_with_headers : ?headers:string list -> string -> string -> unit
+(** Download a file from a URL to a destination path with optional HTTP headers.
+
+    Like [download_file] but accepts optional HTTP headers (e.g., for authentication).
+
+    {2 Parameters}
+    - headers: optional list of HTTP header strings (e.g., ["Authorization: Bearer ..."]).
+    - url: the source URL of the file.
+    - dest_path: local path to save the downloaded file.
+
+    {2 Raises}
+    - [Failure] on download or write error. *)
+
 val ensure_file : string -> string -> unit
 (** Ensure a file exists at the given path, downloading if necessary.
 
