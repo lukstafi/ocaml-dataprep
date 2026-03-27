@@ -160,6 +160,54 @@ let () =
   test_smollm2_reference smollm2;
   test_smollm2_roundtrip smollm2;
 
+  (* Integration tests for gated models — require HF_TOKEN and RUN_INTEGRATION_TESTS=1 *)
+  let run_integration =
+    try Sys.getenv "RUN_INTEGRATION_TESTS" = "1"
+    with Not_found -> false
+  in
+  if run_integration then begin
+    Printf.printf "\n=== Integration Tests (gated models) ===\n%!";
+
+    (* Gemma 3 *)
+    (try
+       Printf.printf "Loading Gemma 3 tokenizer...\n%!";
+       let gemma = Dataprep.Bpe.from_pretrained "google/gemma-3-1b" in
+       Printf.printf "Gemma 3 vocab_size = %d\n%!" (Dataprep.Bpe.vocab_size gemma);
+       assert_true ~name:"gemma3 vocab_size > 200000"
+         (Dataprep.Bpe.vocab_size gemma > 200000);
+       (* Roundtrip tests *)
+       List.iter (fun s ->
+         if String.length s > 0 then begin
+           let ids = Dataprep.Bpe.encode gemma s in
+           let decoded = Dataprep.Bpe.decode gemma ids in
+           let name = Printf.sprintf "gemma3 roundtrip %S" s in
+           assert_str_eq ~name ~expected:s ~actual:decoded
+         end
+       ) ["Hello, world!"; "caf\xc3\xa9"; "The quick brown fox"; "a"]
+     with Failure msg ->
+       Printf.printf "  SKIP Gemma 3: %s\n%!" msg);
+
+    (* Qwen 3 *)
+    (try
+       Printf.printf "Loading Qwen 3 tokenizer...\n%!";
+       let qwen = Dataprep.Bpe.from_pretrained "Qwen/Qwen3-0.5B" in
+       Printf.printf "Qwen 3 vocab_size = %d\n%!" (Dataprep.Bpe.vocab_size qwen);
+       assert_true ~name:"qwen3 vocab_size > 100000"
+         (Dataprep.Bpe.vocab_size qwen > 100000);
+       (* Roundtrip tests *)
+       List.iter (fun s ->
+         if String.length s > 0 then begin
+           let ids = Dataprep.Bpe.encode qwen s in
+           let decoded = Dataprep.Bpe.decode qwen ids in
+           let name = Printf.sprintf "qwen3 roundtrip %S" s in
+           assert_str_eq ~name ~expected:s ~actual:decoded
+         end
+       ) ["Hello, world!"; "caf\xc3\xa9"; "The quick brown fox"; "a"]
+     with Failure msg ->
+       Printf.printf "  SKIP Qwen 3: %s\n%!" msg)
+  end else
+    Printf.printf "\n(Skipping integration tests — set RUN_INTEGRATION_TESTS=1 to run)\n%!";
+
   (* Summary *)
   Printf.printf "\n=== Summary ===\n";
   Printf.printf "Passed: %d\n" !tests_passed;
