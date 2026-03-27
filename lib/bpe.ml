@@ -25,7 +25,7 @@ type decoder_config =
   | Metaspace_decoder of { replacement : string; prepend_scheme : string }
   | Replace_decoder of { pattern : Pcre.regexp; content : string }
   | Decoder_sequence of decoder_config list
-  | Strip_decoder
+  | Strip_decoder of { content : string; start : int; stop : int }
   | Fuse_decoder
   | Byte_fallback_decoder
 
@@ -441,8 +441,32 @@ let rec apply_decoder dec s =
     else r
   | Replace_decoder { pattern; content } ->
     Pcre.replace ~rex:pattern ~templ:content s
-  | Strip_decoder ->
-    String.trim s
+  | Strip_decoder { content; start; stop } ->
+    (* Strip up to `start` occurrences of `content` from the beginning
+       and up to `stop` occurrences from the end of the string. *)
+    let content_len = String.length content in
+    if content_len = 0 then s
+    else begin
+      let s_len = String.length s in
+      (* Strip from start *)
+      let left = ref 0 in
+      let count = ref 0 in
+      while !count < start && !left + content_len <= s_len
+            && String.sub s !left content_len = content do
+        left := !left + content_len;
+        incr count
+      done;
+      (* Strip from end *)
+      let right = ref s_len in
+      count := 0;
+      while !count < stop && !right - content_len >= !left
+            && String.sub s (!right - content_len) content_len = content do
+        right := !right - content_len;
+        incr count
+      done;
+      if !left >= !right then ""
+      else String.sub s !left (!right - !left)
+    end
   | Fuse_decoder -> s  (* Fuse does nothing in our concatenation-based decode *)
   | Byte_fallback_decoder -> s  (* Handled at token level, not string level *)
   | Decoder_sequence decs ->
@@ -503,7 +527,11 @@ let rec parse_pre_tokenizer json =
   | "Split" ->
     let pat_json = json |> member "pattern" in
     let pattern_str = (match pat_json with
-      | `Assoc _ -> pat_json |> member "Regex" |> to_string
+      | `Assoc _ ->
+        (* HuggingFace Split patterns can be {"Regex": "..."} or {"String": "..."} *)
+        (match member "String" pat_json |> to_string_opt with
+         | Some s -> Pcre.quote s  (* literal string pattern — escape for regex *)
+         | None -> member "Regex" pat_json |> to_string)
       | _ -> to_string pat_json) in
     let behavior = json |> member "behavior" |> to_string in
     let invert = json |> member "invert" |> to_bool_default false in
@@ -584,7 +612,14 @@ let rec parse_decoder json =
         | _ -> Pcre.quote (to_string pat_json)) in
       let content = json |> member "content" |> to_string in
       Replace_decoder { pattern = Pcre.regexp ~flags:[`UTF8] pattern_str; content }
-    | "Strip" -> Strip_decoder
+    | "Strip" ->
+      let content = match json |> member "content" |> to_string_opt with
+        | Some s -> s | None -> " " in
+      let start = match json |> member "start" with
+        | `Int i -> i | _ -> 0 in
+      let stop = match json |> member "stop" with
+        | `Int i -> i | _ -> 0 in
+      Strip_decoder { content; start; stop }
     | "Fuse" -> Fuse_decoder
     | "ByteFallback" -> Byte_fallback_decoder
     | "Sequence" ->
