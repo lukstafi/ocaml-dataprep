@@ -1,7 +1,7 @@
 (library
  (name dataprep)
  (public_name dataprep)
- (libraries unix zip curl csv bigarray dune-site base stdio yojson pcre uunf uunf.string))
+ (libraries unix zip curl csv bigarray dune-site base stdio yojson pcre uunf uunf.string uutf))
 
 (install
  (package dataprep)

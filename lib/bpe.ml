@@ -73,85 +73,33 @@ let encode_bytes_to_unicode s =
   let buf = Buffer.create (String.length s * 2) in
   String.iter (fun c ->
     let cp = byte_to_unicode.(Char.code c) in
-    (* Encode code point as UTF-8 *)
-    if cp < 0x80 then
-      Buffer.add_char buf (Char.chr cp)
-    else if cp < 0x800 then begin
-      Buffer.add_char buf (Char.chr (0xC0 lor (cp lsr 6)));
-      Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-    end else begin
-      Buffer.add_char buf (Char.chr (0xE0 lor (cp lsr 12)));
-      Buffer.add_char buf (Char.chr (0x80 lor ((cp lsr 6) land 0x3F)));
-      Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-    end
+    Uutf.Buffer.add_utf_8 buf (Uchar.of_int cp)
   ) s;
   Buffer.contents buf
 
 (* Decode a string of mapped Unicode characters back into raw bytes. *)
 let decode_unicode_to_bytes s =
   let buf = Buffer.create (String.length s) in
-  let len = String.length s in
-  let i = ref 0 in
-  while !i < len do
-    let b = Char.code s.[!i] in
-    let cp =
-      if b < 0x80 then begin
-        incr i; b
-      end else if b < 0xE0 then begin
-        let cp = ((b land 0x1F) lsl 6) lor (Char.code s.[!i + 1] land 0x3F) in
-        i := !i + 2; cp
-      end else if b < 0xF0 then begin
-        let cp = ((b land 0x0F) lsl 12)
-                 lor ((Char.code s.[!i + 1] land 0x3F) lsl 6)
-                 lor (Char.code s.[!i + 2] land 0x3F) in
-        i := !i + 3; cp
-      end else begin
-        let cp = ((b land 0x07) lsl 18)
-                 lor ((Char.code s.[!i + 1] land 0x3F) lsl 12)
-                 lor ((Char.code s.[!i + 2] land 0x3F) lsl 6)
-                 lor (Char.code s.[!i + 3] land 0x3F) in
-        i := !i + 4; cp
-      end
-    in
-    match Hashtbl.find_opt unicode_to_byte cp with
-    | Some byte_val -> Buffer.add_char buf (Char.chr byte_val)
-    | None ->
-      (* Not a mapped byte — pass through as UTF-8 *)
-      if cp < 0x80 then
-        Buffer.add_char buf (Char.chr cp)
-      else if cp < 0x800 then begin
-        Buffer.add_char buf (Char.chr (0xC0 lor (cp lsr 6)));
-        Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-      end else if cp < 0x10000 then begin
-        Buffer.add_char buf (Char.chr (0xE0 lor (cp lsr 12)));
-        Buffer.add_char buf (Char.chr (0x80 lor ((cp lsr 6) land 0x3F)));
-        Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-      end else begin
-        Buffer.add_char buf (Char.chr (0xF0 lor (cp lsr 18)));
-        Buffer.add_char buf (Char.chr (0x80 lor ((cp lsr 12) land 0x3F)));
-        Buffer.add_char buf (Char.chr (0x80 lor ((cp lsr 6) land 0x3F)));
-        Buffer.add_char buf (Char.chr (0x80 lor (cp land 0x3F)))
-      end
-  done;
+  Uutf.String.fold_utf_8 (fun () _pos -> function
+    | `Uchar u ->
+      let cp = Uchar.to_int u in
+      (match Hashtbl.find_opt unicode_to_byte cp with
+       | Some byte_val -> Buffer.add_char buf (Char.chr byte_val)
+       | None -> Uutf.Buffer.add_utf_8 buf u)
+    | `Malformed _ -> ()
+  ) () s;
   Buffer.contents buf
 
 (* Split a UTF-8 string into individual "characters" (Unicode code points as
    UTF-8 encoded strings). *)
 let utf8_chars s =
-  let len = String.length s in
   let acc = ref [] in
-  let i = ref 0 in
-  while !i < len do
-    let b = Char.code s.[!i] in
-    let char_len =
-      if b < 0x80 then 1
-      else if b < 0xE0 then 2
-      else if b < 0xF0 then 3
-      else 4
-    in
-    acc := String.sub s !i char_len :: !acc;
-    i := !i + char_len
-  done;
+  Uutf.String.fold_utf_8 (fun () pos -> function
+    | `Uchar u ->
+      let len = Uchar.utf_8_byte_length u in
+      acc := String.sub s pos len :: !acc
+    | `Malformed m -> acc := m :: !acc
+  ) () s;
   List.rev !acc
 
 (* --------------------------------------------------------------------------

@@ -38,6 +38,7 @@
   curl
   yojson
   pcre
-  uunf)
+  uunf
+  uutf)
  (tags
   (datasets machine-learning mnist cifar tokenizer)))
