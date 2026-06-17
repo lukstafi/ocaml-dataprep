@@ -164,7 +164,122 @@ let test_nfc_normalization () =
     ~expected:composed ~actual:decoded
 
 (* --------------------------------------------------------------------------
-   3. GPT-2 / SmolLM2 Reference Tests — require cached tokenizer files
+   3. UTF-8 BYTE ROUNDTRIP — all 256 byte values and unmapped codepoint path
+   -------------------------------------------------------------------------- *)
+
+(* Build a full 256-token GPT-2 byte-level tokenizer in memory.
+   The tiny fixture only covers bytes 0x00-0x81 for non-nice bytes; this one
+   has all 256, enabling roundtrip tests for 3- and 4-byte UTF-8 input strings. *)
+let make_full_byte_tokenizer () =
+  let byte_to_unicode = Array.make 256 0 in
+  let n = ref 0 in
+  for b = 0 to 255 do
+    if (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255) then
+      byte_to_unicode.(b) <- b
+    else begin
+      byte_to_unicode.(b) <- 256 + !n;
+      incr n
+    end
+  done;
+  let vocab_pairs = Array.to_list (Array.init 256 (fun b ->
+    let cp = byte_to_unicode.(b) in
+    let buf = Buffer.create 4 in
+    Uutf.Buffer.add_utf_8 buf (Uchar.of_int cp);
+    (Buffer.contents buf, `Int b)
+  )) in
+  let json_str = Yojson.Safe.to_string (`Assoc [
+    ("version", `String "1.0");
+    ("model", `Assoc [
+      ("type", `String "BPE");
+      ("vocab", `Assoc vocab_pairs);
+      ("merges", `List []);
+      ("byte_fallback", `Bool false);
+    ]);
+    ("added_tokens", `List []);
+    ("normalizer", `Null);
+    ("pre_tokenizer", `Assoc [
+      ("type", `String "ByteLevel");
+      ("add_prefix_space", `Bool false);
+      ("use_regex", `Bool false);
+    ]);
+    ("decoder", `Assoc [("type", `String "ByteLevel")]);
+  ]) in
+  let tmp = Filename.temp_file "bpe_test_rt256_" ".json" in
+  let oc = open_out tmp in output_string oc json_str; close_out oc;
+  let tok = Dataprep.Bpe.load tmp in
+  Sys.remove tmp;
+  tok
+
+let test_byte_level_utf8_roundtrip () =
+  Printf.printf "\n=== Byte-level UTF-8 roundtrip (all 256 byte tokens) ===\n%!";
+  let tok = make_full_byte_tokenizer () in
+  (* encode processes each INPUT BYTE independently via byte_to_unicode, so
+     a 3-byte input codepoint exercises 3 separate byte mappings through
+     encode_bytes_to_unicode; decode reverses via decode_unicode_to_bytes
+     (unicode_to_byte lookup path). All 256 byte values are covered. *)
+  let cases = [
+    ("2-byte UTF-8 input (café)", "caf\xc3\xa9");
+    ("3-byte UTF-8 input (你好)", "\xe4\xbd\xa0\xe5\xa5\xbd");
+    ("4-byte UTF-8 input (🎉)", "\xf0\x9f\x8e\x89");
+    ("null byte", "\x00");
+    ("non-nice 0x80-0x81", "\x80\x81");
+    ("non-nice 0x82-0x9f", "\x82\x9e\x9f");
+    ("non-nice 0xa0", "\xa0");
+    ("non-nice 0xad", "\xad");
+    ("all non-nice boundary bytes", "\x00\x1f\x7f\x80\x9f\xa0\xad");
+  ] in
+  List.iter (fun (name, s) ->
+    let ids = Dataprep.Bpe.encode tok s in
+    let decoded = Dataprep.Bpe.decode tok ids in
+    assert_str_eq ~name ~expected:s ~actual:decoded
+  ) cases
+
+let test_decode_unmapped_codepoints () =
+  Printf.printf "\n=== decode_unicode_to_bytes unmapped codepoint passthrough ===\n%!";
+  (* Tokenizer with ByteLevel decoder and token strings whose codepoints are NOT
+     in the GPT-2 unicode_to_byte table (codepoints > 0x0143 = 323).
+     Decoding these IDs makes decode_unicode_to_bytes hit the
+       `| None -> Uutf.Buffer.add_utf_8 buf u`
+     branch for 3-byte (U+4F60 = 你) and 4-byte (U+1F389 = 🎉) sequences. *)
+  let json_str = Yojson.Safe.to_string (`Assoc [
+    ("version", `String "1.0");
+    ("model", `Assoc [
+      ("type", `String "BPE");
+      ("vocab", `Assoc [
+        ("a", `Int 0);
+        ("\xe4\xbd\xa0", `Int 1);      (* 你  U+4F60  3-byte UTF-8 *)
+        ("\xf0\x9f\x8e\x89", `Int 2);  (* 🎉  U+1F389 4-byte UTF-8 *)
+      ]);
+      ("merges", `List []);
+      ("byte_fallback", `Bool false);
+    ]);
+    ("added_tokens", `List []);
+    ("normalizer", `Null);
+    ("pre_tokenizer", `Assoc [
+      ("type", `String "ByteLevel");
+      ("add_prefix_space", `Bool false);
+      ("use_regex", `Bool false);
+    ]);
+    ("decoder", `Assoc [("type", `String "ByteLevel")]);
+  ]) in
+  let tmp = Filename.temp_file "bpe_test_unmapped_" ".json" in
+  let oc = open_out tmp in output_string oc json_str; close_out oc;
+  let tok = Dataprep.Bpe.load tmp in
+  Sys.remove tmp;
+  (* decode: id_to_token gives the raw token string; apply_decoder (ByteLevel) calls
+     decode_unicode_to_bytes on it. U+4F60 and U+1F389 are absent from unicode_to_byte
+     (GPT-2 maps only codepoints 33-323), so the None branch fires and
+     Uutf.Buffer.add_utf_8 re-encodes them. If that branch were broken, the assertion
+     would return "" or garbage instead of the original UTF-8 bytes. *)
+  assert_str_eq ~name:"1-byte mapped 'a' (sanity)"
+    ~expected:"a" ~actual:(Dataprep.Bpe.decode tok [| 0 |]);
+  assert_str_eq ~name:"3-byte unmapped passthrough (你 U+4F60)"
+    ~expected:"\xe4\xbd\xa0" ~actual:(Dataprep.Bpe.decode tok [| 1 |]);
+  assert_str_eq ~name:"4-byte unmapped passthrough (🎉 U+1F389)"
+    ~expected:"\xf0\x9f\x8e\x89" ~actual:(Dataprep.Bpe.decode tok [| 2 |])
+
+(* --------------------------------------------------------------------------
+   4. GPT-2 / SmolLM2 Reference Tests — require cached tokenizer files
    -------------------------------------------------------------------------- *)
 
 let gpt2_references = [
@@ -326,6 +441,8 @@ let () =
   (* 1. Always-run offline unit tests *)
   test_tiny_tokenizer ();
   test_nfc_normalization ();
+  test_byte_level_utf8_roundtrip ();
+  test_decode_unmapped_codepoints ();
 
   (* 2. Cached-file reference tests — run if files present, skip otherwise *)
   test_gpt2_cached ();
