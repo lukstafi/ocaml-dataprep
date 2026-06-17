@@ -22,6 +22,7 @@ depends: [
   "yojson"
   "pcre"
   "uunf"
+  "uutf"
   "odoc" {with-doc}
 ]
 build: [
