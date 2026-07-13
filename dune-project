@@ -37,7 +37,7 @@
   csv
   curl
   yojson
-  pcre
+  pcre2
   uunf
   uutf)
  (tags

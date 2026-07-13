@@ -20,7 +20,7 @@ depends: [
   "csv"
   "curl"
   "yojson"
-  "pcre"
+  "pcre2"
   "uunf"
   "uutf"
   "odoc" {with-doc}
