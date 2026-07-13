@@ -8,14 +8,14 @@
 type pre_tokenizer =
   | Byte_level of { add_prefix_space : bool; use_regex : bool }
   | Digits of { individual_digits : bool }
-  | Split of { pattern : Pcre.regexp; behavior : string; invert : bool }
+  | Split of { pattern : Pcre2.regexp; behavior : string; invert : bool }
   | Metaspace of { replacement : string; prepend_scheme : string }
   | Pre_sequence of pre_tokenizer list
 
 type normalizer =
   | No_normalizer
   | Prepend of string
-  | Replace of { pattern : Pcre.regexp; content : string }
+  | Replace of { pattern : Pcre2.regexp; content : string }
   | NFC
   | NFKC
   | Norm_sequence of normalizer list
@@ -23,7 +23,7 @@ type normalizer =
 type decoder_config =
   | Byte_level_decoder
   | Metaspace_decoder of { replacement : string; prepend_scheme : string }
-  | Replace_decoder of { pattern : Pcre.regexp; content : string }
+  | Replace_decoder of { pattern : Pcre2.regexp; content : string }
   | Decoder_sequence of decoder_config list
   | Strip_decoder of { content : string; start : int; stop : int }
   | Fuse_decoder
@@ -107,7 +107,7 @@ let utf8_chars s =
    -------------------------------------------------------------------------- *)
 
 let gpt2_regex =
-  Pcre.regexp ~flags:[`UTF8]
+  Pcre2.regexp ~flags:[`UTF]
     "'(?:[sdmt]|ll|ve|re)| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+"
 
 (* --------------------------------------------------------------------------
@@ -117,9 +117,9 @@ let gpt2_regex =
 let regex_find_all rex s =
   let acc = ref [] in
   (try
-     let substrings = ref (Pcre.exec_all ~rex s) in
+     let substrings = ref (Pcre2.exec_all ~rex s) in
      Array.iter (fun m ->
-       acc := Pcre.get_substring m 0 :: !acc
+       acc := Pcre2.get_substring m 0 :: !acc
      ) !substrings
    with Not_found -> ());
   List.rev !acc
@@ -189,9 +189,9 @@ let rec apply_pre_tokenizer pt s =
       (* Find all matches with their positions *)
       let matches = ref [] in
       (try
-         let subs = Pcre.exec_all ~rex:pattern s in
+         let subs = Pcre2.exec_all ~rex:pattern s in
          Array.iter (fun m ->
-           let (start, stop) = Pcre.get_substring_ofs m 0 in
+           let (start, stop) = Pcre2.get_substring_ofs m 0 in
            matches := (start, stop) :: !matches
          ) subs
        with Not_found -> ());
@@ -343,7 +343,7 @@ let rec apply_normalizer norm s =
   | No_normalizer -> s
   | Prepend prefix -> prefix ^ s
   | Replace { pattern; content } ->
-    Pcre.replace ~rex:pattern ~templ:content s
+    Pcre2.replace ~rex:pattern ~templ:content s
   | NFC -> Uunf_string.normalize_utf_8 `NFC s
   | NFKC -> Uunf_string.normalize_utf_8 `NFKC s
   | Norm_sequence norms ->
@@ -388,7 +388,7 @@ let rec apply_decoder dec s =
     if String.length r > 0 && r.[0] = ' ' then String.sub r 1 (String.length r - 1)
     else r
   | Replace_decoder { pattern; content } ->
-    Pcre.replace ~rex:pattern ~templ:content s
+    Pcre2.replace ~rex:pattern ~templ:content s
   | Strip_decoder { content; start; stop } ->
     (* Strip up to `start` occurrences of `content` from the beginning
        and up to `stop` occurrences from the end of the string. *)
@@ -478,12 +478,12 @@ let rec parse_pre_tokenizer json =
       | `Assoc _ ->
         (* HuggingFace Split patterns can be {"Regex": "..."} or {"String": "..."} *)
         (match member "String" pat_json |> to_string_opt with
-         | Some s -> Pcre.quote s  (* literal string pattern — escape for regex *)
+         | Some s -> Pcre2.quote s  (* literal string pattern — escape for regex *)
          | None -> member "Regex" pat_json |> to_string)
       | _ -> to_string pat_json) in
     let behavior = json |> member "behavior" |> to_string in
     let invert = json |> member "invert" |> to_bool_default false in
-    Split { pattern = Pcre.regexp ~flags:[`UTF8] pattern_str; behavior; invert }
+    Split { pattern = Pcre2.regexp ~flags:[`UTF] pattern_str; behavior; invert }
   | "Metaspace" ->
     let replacement =
       match json |> member "replacement" |> to_string_opt with
@@ -516,11 +516,11 @@ let rec parse_normalizer json =
       let pattern_str = (match pat_json with
         | `Assoc _ ->
           (match member "String" pat_json |> to_string_opt with
-           | Some s -> Pcre.quote s
+           | Some s -> Pcre2.quote s
            | None -> member "Regex" pat_json |> to_string)
-        | _ -> Pcre.quote (to_string pat_json)) in
+        | _ -> Pcre2.quote (to_string pat_json)) in
       let content = json |> member "content" |> to_string in
-      Replace { pattern = Pcre.regexp ~flags:[`UTF8] pattern_str; content }
+      Replace { pattern = Pcre2.regexp ~flags:[`UTF] pattern_str; content }
     | "Sequence" ->
       let normalizers = json |> member "normalizers" |> to_list in
       Norm_sequence (List.map parse_normalizer normalizers)
@@ -555,11 +555,11 @@ let rec parse_decoder json =
       let pattern_str = (match pat_json with
         | `Assoc _ ->
           (match member "String" pat_json |> to_string_opt with
-           | Some s -> Pcre.quote s
+           | Some s -> Pcre2.quote s
            | None -> member "Regex" pat_json |> to_string)
-        | _ -> Pcre.quote (to_string pat_json)) in
+        | _ -> Pcre2.quote (to_string pat_json)) in
       let content = json |> member "content" |> to_string in
-      Replace_decoder { pattern = Pcre.regexp ~flags:[`UTF8] pattern_str; content }
+      Replace_decoder { pattern = Pcre2.regexp ~flags:[`UTF] pattern_str; content }
     | "Strip" ->
       let content = match json |> member "content" |> to_string_opt with
         | Some s -> s | None -> " " in

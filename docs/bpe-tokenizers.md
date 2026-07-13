@@ -65,7 +65,7 @@ val vocab_size : t -> int
 ### New dependencies
 
 - **`yojson`** -- JSON parsing for `tokenizer.json`
-- **`pcre`** or **`re`** -- Unicode-aware regex for pre-tokenization patterns (GPT-2's pattern uses `\p{L}`, `\p{N}` Unicode categories, which rules out OCaml's `Str`; `pcre` is the most reliable choice)
+- **`pcre2`** -- Unicode-aware regex for pre-tokenization patterns (GPT-2's pattern uses `\p{L}`, `\p{N}` Unicode categories and lookahead, which rules out OCaml's `Str` and `re`; `pcre2` builds cleanly on Windows/mingw-w64, unlike the legacy `pcre` bindings which have an LLP64 pointer bug)
 
 ### Acceptance criteria
 
