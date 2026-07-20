@@ -96,19 +96,19 @@ let configure_ca h =
    fallback when the bindings' attempt errors. [-f] makes HTTP errors fail the command instead of
    saving the error page. *)
 let system_curl_download ~headers url part_path =
-  let curl_cmd =
+  let curl_exe =
     if Sys.win32 then
       let sys32 = "C:\\Windows\\System32\\curl.exe" in
-      if Sys.file_exists sys32 then Filename.quote sys32 else "curl"
+      if Sys.file_exists sys32 then sys32 else "curl"
     else "curl"
   in
-  let hdr_args =
-    List.concat_map (fun hdr -> [ "-H"; Filename.quote hdr ]) headers
-  in
+  let hdr_args = List.concat_map (fun hdr -> [ "-H"; hdr ]) headers in
+  (* [Filename.quote_command] rather than hand-joined [Filename.quote]s: [Unix.system] goes
+     through [cmd /c] on Windows, which strips a leading quote pair from hand-quoted command
+     lines ("volume label syntax is incorrect"). *)
   let cmd =
-    String.concat " "
-      ([ curl_cmd; "-fL"; "--max-time"; "300"; "-o"; Filename.quote part_path ]
-      @ hdr_args @ [ Filename.quote url ])
+    Filename.quote_command curl_exe
+      ([ "-fL"; "--max-time"; "300"; "-o"; part_path ] @ hdr_args @ [ url ])
   in
   match Unix.system cmd with
   | Unix.WEXITED 0 -> Ok ()
