@@ -106,9 +106,13 @@ let system_curl_download ~headers url part_path =
   (* [Filename.quote_command] rather than hand-joined [Filename.quote]s: [Unix.system] goes
      through [cmd /c] on Windows, which strips a leading quote pair from hand-quoted command
      lines ("volume label syntax is incorrect"). *)
+  (* Schannel hard-fails when certificate revocation servers are unreachable
+     (CRYPT_E_REVOCATION_OFFLINE); best-effort keeps the chain validation while tolerating an
+     offline revocation check, like browsers do. Windows-only flag. *)
+  let revoke_args = if Sys.win32 then [ "--ssl-revoke-best-effort" ] else [] in
   let cmd =
     Filename.quote_command curl_exe
-      ([ "-fL"; "--max-time"; "300"; "-o"; part_path ] @ hdr_args @ [ url ])
+      ([ "-fL"; "--max-time"; "300"; "-o"; part_path ] @ revoke_args @ hdr_args @ [ url ])
   in
   match Unix.system cmd with
   | Unix.WEXITED 0 -> Ok ()
