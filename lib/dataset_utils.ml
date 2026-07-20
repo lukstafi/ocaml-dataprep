@@ -77,74 +77,100 @@ end
 let get_cache_dir dataset_name = Xdg.cache_base ^ dataset_name ^ Filename.dir_sep
 let mkdir_p dir = try mkdir_p dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
 
-let download_file url dest_path =
+(* The libcurl the bindings link may ship without a default CA bundle (the opam/mingw builds on
+   Windows cannot reach the OS certificate store and fail HTTPS with
+   CURLE_SSL_PEER_CERTIFICATE); honor the conventional environment overrides when they point at
+   an existing bundle. *)
+let configure_ca h =
+  let from_env name =
+    match Sys.getenv_opt name with
+    | Some p when p <> "" && Sys.file_exists p -> Some p
+    | _ -> None
+  in
+  match (from_env "CURL_CA_BUNDLE", from_env "SSL_CERT_FILE") with
+  | Some p, _ | None, Some p -> h#set_cainfo p
+  | None, None -> ()
+
+(* The command-line curl uses the OS certificate store (Schannel on Windows, the system OpenSSL
+   configuration elsewhere), so it succeeds where a CA-bundle-less libcurl fails; used as a
+   fallback when the bindings' attempt errors. [-f] makes HTTP errors fail the command instead of
+   saving the error page. *)
+let system_curl_download ~headers url part_path =
+  let curl_cmd =
+    if Sys.win32 then
+      let sys32 = "C:\\Windows\\System32\\curl.exe" in
+      if Sys.file_exists sys32 then Filename.quote sys32 else "curl"
+    else "curl"
+  in
+  let hdr_args =
+    List.concat_map (fun hdr -> [ "-H"; Filename.quote hdr ]) headers
+  in
+  let cmd =
+    String.concat " "
+      ([ curl_cmd; "-fL"; "--max-time"; "300"; "-o"; Filename.quote part_path ]
+      @ hdr_args @ [ Filename.quote url ])
+  in
+  match Unix.system cmd with
+  | Unix.WEXITED 0 -> Ok ()
+  | _ -> Error "system curl fallback failed"
+  | exception exn ->
+      Error (Printf.sprintf "system curl fallback: %s" (Printexc.to_string exn))
+
+let download_impl ~headers url dest_path =
   let dest_dir = Filename.dirname dest_path in
   mkdir_p dest_dir;
   Printf.printf "Attempting to download %s to %s\n%!" (Filename.basename url) dest_path;
-  let h = new Curl.handle in
-  h#set_url url;
-  (* Follow redirects *)
-  h#set_followlocation true;
-  (* Set a reasonable timeout *)
-  h#set_timeout 300;
-  (* 5 minutes *)
-  (* Provide a user agent *)
-  h#set_useragent "ocaml-dataprep/0.1.0";
-
-  let oc = open_out_bin dest_path in
-  let result =
-    try
-      h#set_writefunction (fun s ->
-          output_string oc s;
-          String.length s);
-      h#perform;
-      let code = h#get_responsecode in
-      if code >= 200 && code < 300 then Ok () else Error (Printf.sprintf "HTTP Error: %d" code)
-    with
-    | Curl.CurlException (_code, _, msg) -> Error (Printf.sprintf "Curl error: %s" msg)
-    | exn -> Error (Printf.sprintf "Download exception: %s" (Printexc.to_string exn))
+  (* Download to a temporary name and rename on success: a killed process must not leave a
+     partial file that a later [ensure_file] mistakes for a completed download. *)
+  let part_path = dest_path ^ ".part" in
+  let bindings_attempt () =
+    let h = new Curl.handle in
+    h#set_url url;
+    (* Follow redirects *)
+    h#set_followlocation true;
+    (* Set a reasonable timeout: 5 minutes *)
+    h#set_timeout 300;
+    (* Provide a user agent *)
+    h#set_useragent "ocaml-dataprep/0.1.0";
+    configure_ca h;
+    if headers <> [] then h#set_httpheader headers;
+    let oc = open_out_bin part_path in
+    let result =
+      try
+        h#set_writefunction (fun s ->
+            output_string oc s;
+            String.length s);
+        h#perform;
+        let code = h#get_responsecode in
+        if code >= 200 && code < 300 then Ok () else Error (Printf.sprintf "HTTP Error: %d" code)
+      with
+      | Curl.CurlException (_code, _, msg) -> Error (Printf.sprintf "Curl error: %s" msg)
+      | exn -> Error (Printf.sprintf "Download exception: %s" (Printexc.to_string exn))
+    in
+    close_out oc;
+    h#cleanup;
+    result
   in
-  close_out oc;
-  h#cleanup;
+  let result =
+    match bindings_attempt () with
+    | Ok () -> Ok ()
+    | Error msg -> (
+        Printf.printf "Bindings download failed (%s); retrying with the system curl.\n%!" msg;
+        match system_curl_download ~headers url part_path with
+        | Ok () -> Ok ()
+        | Error msg2 -> Error (msg ^ "; " ^ msg2))
+  in
   match result with
-  | Ok () -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
+  | Ok () ->
+      Sys.rename part_path dest_path;
+      Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
   | Error msg ->
       (* Clean up potentially incomplete file *)
-      (try Sys.remove dest_path with Sys_error _ -> ());
+      (try Sys.remove part_path with Sys_error _ -> ());
       failwith (Printf.sprintf "Failed to download %s: %s" url msg)
 
-let download_file_with_headers ?(headers = []) url dest_path =
-  let dest_dir = Filename.dirname dest_path in
-  mkdir_p dest_dir;
-  Printf.printf "Attempting to download %s to %s\n%!" (Filename.basename url) dest_path;
-  let h = new Curl.handle in
-  h#set_url url;
-  h#set_followlocation true;
-  h#set_timeout 300;
-  h#set_useragent "ocaml-dataprep/0.1.0";
-  if headers <> [] then
-    h#set_httpheader headers;
-
-  let oc = open_out_bin dest_path in
-  let result =
-    try
-      h#set_writefunction (fun s ->
-          output_string oc s;
-          String.length s);
-      h#perform;
-      let code = h#get_responsecode in
-      if code >= 200 && code < 300 then Ok () else Error (Printf.sprintf "HTTP Error: %d" code)
-    with
-    | Curl.CurlException (_code, _, msg) -> Error (Printf.sprintf "Curl error: %s" msg)
-    | exn -> Error (Printf.sprintf "Download exception: %s" (Printexc.to_string exn))
-  in
-  close_out oc;
-  h#cleanup;
-  match result with
-  | Ok () -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
-  | Error msg ->
-      (try Sys.remove dest_path with Sys_error _ -> ());
-      failwith (Printf.sprintf "Failed to download %s: %s" url msg)
+let download_file url dest_path = download_impl ~headers:[] url dest_path
+let download_file_with_headers ?(headers = []) url dest_path = download_impl ~headers url dest_path
 
 let ensure_file url dest_path =
   if not (Sys.file_exists dest_path) then download_file url dest_path
