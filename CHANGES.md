@@ -1,0 +1,31 @@
+## 0.1.0 (unreleased)
+
+Initial release.
+
+### Dataset loaders
+
+- `Mnist`: MNIST and Fashion-MNIST, downloaded on first use and cached under
+  `~/.cache/ocaml-dataprep/`.
+- `Cifar10`: CIFAR-10.
+- `Dataset_utils`: shared download/cache helpers. Downloads go to a `.part` file renamed
+  atomically on success; the `CURL_CA_BUNDLE` / `SSL_CERT_FILE` environment overrides are honored
+  when the linked libcurl ships without a CA bundle; when libcurl still fails, the system `curl`
+  command is used as a fallback (with `--ssl-revoke-best-effort` on Windows).
+
+### Synthetic data
+
+- `Half_moons` and `Circles` generators for toy classification tasks.
+- `Names`: character-level bigram tokenization over a bundled names list (installed via
+  dune-site).
+
+### Tokenizers
+
+- `Bpe`: byte-level BPE tokenizers loaded from Hugging Face `tokenizer.json`, compatible with
+  GPT-2, SmolLM2, Gemma 3 and Qwen 3 (`load`, `from_pretrained`, `encode`, `decode`, `vocab_size`,
+  `token_to_id`, `id_to_token`). Gated models take `HF_TOKEN` or `~auth_token`. Supports NFC/NFKC
+  normalization, `Split` pre-tokenization and the `Strip` decoder; UTF-8 handling uses `uutf`.
+
+### Platform support
+
+- Builds on Linux, macOS and Windows (mingw-w64); regex support moved from `pcre` to `pcre2` for
+  the Windows build.

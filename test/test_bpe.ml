@@ -311,17 +311,12 @@ let smollm2_references = [
 (* Try to load a tokenizer from cache without downloading *)
 let try_load_cached model_id =
   let sanitized = String.map (fun c -> if c = '/' then '-' else c) model_id in
-  let home =
-    try Sys.getenv "HOME"
-    with Not_found -> try Sys.getenv "USERPROFILE" with Not_found -> "."
-  in
-  let cache_path = Filename.concat
-    (Filename.concat
-      (Filename.concat
-        (Filename.concat home ".cache")
-        "ocaml-dataprep")
-      (Filename.concat "datasets" "tokenizers"))
-    (Filename.concat sanitized "tokenizer.json")
+  (* The same platform-aware directory [Bpe.from_pretrained] downloads into (on Windows that is
+     under AppData/Local, not .cache), so a download is always found here. *)
+  let cache_path =
+    Filename.concat
+      (Filename.concat (Dataprep.Dataset_utils.get_cache_dir "tokenizers") sanitized)
+      "tokenizer.json"
   in
   if Sys.file_exists cache_path then begin
     Printf.printf "  (loading from cache: %s)\n%!" cache_path;

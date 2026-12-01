@@ -12,7 +12,7 @@ A minimalistic OCaml library providing dataset loaders and utilities for machine
 ## Installation
 
 ```bash
-opam pin add dataprep https://github.com/ahrefs/ocaml-dataprep.git
+opam pin add dataprep https://github.com/lukstafi/ocaml-dataprep.git
 ```
 
 ## Usage
@@ -61,4 +61,4 @@ Originally vendored from [Raven/nx-datasets](https://github.com/raven-ml/raven/t
 
 ## License
 
-BSD-2-Clause
+MIT. Portions derived from Raven's nx-datasets are under the ISC license; see [LICENSE](LICENSE).
