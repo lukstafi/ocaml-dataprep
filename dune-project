@@ -9,13 +9,13 @@
 (generate_opam_files true)
 
 (source
- (github ahrefs/ocaml-dataprep))
+ (github lukstafi/ocaml-dataprep))
 
 (authors "Lukasz Stafiniak")
 
 (maintainers "Lukasz Stafiniak <lukstafi@gmail.com>")
 
-(license "BSD-2-Clause")
+(license MIT)
 
 (package
  (name dataprep)

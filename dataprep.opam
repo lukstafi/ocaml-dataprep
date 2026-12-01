@@ -6,10 +6,10 @@ description:
   "A minimalistic library providing dataset loaders (MNIST, CIFAR-10, etc.), synthetic data generators (half moons, circles), and tokenizer utilities for OCaml machine learning projects."
 maintainer: ["Lukasz Stafiniak <lukstafi@gmail.com>"]
 authors: ["Lukasz Stafiniak"]
-license: "BSD-2-Clause"
+license: "MIT"
 tags: ["datasets" "machine-learning" "mnist" "cifar" "tokenizer"]
-homepage: "https://github.com/ahrefs/ocaml-dataprep"
-bug-reports: "https://github.com/ahrefs/ocaml-dataprep/issues"
+homepage: "https://github.com/lukstafi/ocaml-dataprep"
+bug-reports: "https://github.com/lukstafi/ocaml-dataprep/issues"
 depends: [
   "ocaml" {>= "5.1.0"}
   "dune" {>= "3.18"}
@@ -41,5 +41,5 @@ build: [
   ]
   ["dune" "install" "-p" name "--create-install-files" name]
 ]
-dev-repo: "git+https://github.com/ahrefs/ocaml-dataprep.git"
+dev-repo: "git+https://github.com/lukstafi/ocaml-dataprep.git"
 x-maintenance-intent: ["(latest)"]

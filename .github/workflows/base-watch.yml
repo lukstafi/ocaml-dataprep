@@ -1,0 +1,28 @@
+name: base watch
+
+# Gives a red main an owner: when ci finishes on main (plus a daily backstop and on demand), read
+# main's standing CI verdict and file one issue per red episode. The body is ludics's reusable
+# workflow (lukstafi/ludics-lite#349). Nothing here triggers on push, so this workflow never
+# reports on itself.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '41 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    uses: lukstafi/ludics/.github/workflows/base-watch-reusable.yml@main
+    with:
+      branch: main
+    permissions:
+      contents: read
+      actions: read
+      issues: write
