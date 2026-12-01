@@ -39,12 +39,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
       # opam's depext pulls in the system libraries behind conf-libcurl, conf-zlib and
-      # conf-libpcre2-8.
+      # conf-libpcre2-8. The runner image's apt index can be stale (404s on superseded .debs),
+      # so refresh it first.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq
       - run: opam install . --deps-only --with-test
       - run: opam exec -- dune build @install
       - run: opam exec -- dune build @runtest
@@ -61,10 +64,12 @@ jobs:
       # Optional: with it the gated Gemma 3 / Qwen 3 tests run, without it they report SKIP.
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: '5'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq
       - run: opam install . --deps-only --with-test
       - name: Integration tests (download from Hugging Face)
         run: opam exec -- dune build @runtest
