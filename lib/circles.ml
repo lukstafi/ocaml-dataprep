@@ -84,23 +84,7 @@ let generate_with_kind kind ?(config = Config.default) ~len () =
 
   (images, labels)
 
-(** Generate circle counting dataset with double precision.
-
-    @param config Configuration for image and circle parameters
-    @param len Number of images to generate
-    @return
-      A tuple of (images, labels) where:
-      - images is a bigarray of shape [len; image_size; image_size; 1]
-      - labels is a bigarray of shape [len; 1] containing the circle count *)
 let generate ?(config = Config.default) ~len () = generate_with_kind float64 ~config ~len ()
 
-(** Generate circle counting dataset with single precision.
-
-    @param config Configuration for image and circle parameters
-    @param len Number of images to generate
-    @return
-      A tuple of (images, labels) where:
-      - images is a bigarray of shape [len; image_size; image_size; 1] with float32 elements
-      - labels is a bigarray of shape [len; 1] with float32 elements containing the circle count *)
 let generate_single_prec ?(config = Config.default) ~len () =
   generate_with_kind float32 ~config ~len ()

@@ -49,7 +49,6 @@ let _tok = Dataprep.Bpe.from_pretrained ~auth_token:"hf_..." "google/gemma-3-1b"
 - `Circles` - Circle counting synthetic dataset generator
 - `Bpe` - BPE tokenizers compatible with GPT-2, Gemma 3, Qwen 3, SmolLM2
 - `Names` - Character-level bigram tokenization utilities
-- `Rand` - Reproducible random number generator for tests
 
 ## Data Files
 
