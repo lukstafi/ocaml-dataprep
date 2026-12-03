@@ -1,97 +1,41 @@
-(** BPE tokenizer compatible with HuggingFace tokenizer.json format.
+(** Byte-pair encoding tokenizers loaded from the Hugging Face [tokenizer.json] format.
 
-    Supports GPT-2, Gemma 3, Qwen 3, and SmolLM2 tokenizers via the unified
-    HuggingFace [tokenizer.json] format. *)
+    Compatible with the GPT-2, Gemma 3, Qwen 3 and SmolLM2 tokenizers. *)
 
 type t
-(** An opaque tokenizer value. *)
+(** A tokenizer. *)
 
 val load : string -> t
-(** [load path] loads a tokenizer from a local HuggingFace [tokenizer.json] file.
+(** [load path] is the tokenizer described by the [tokenizer.json] file at [path].
 
-    {2 Parameters}
-    - path: path to a [tokenizer.json] file on disk.
-
-    {2 Returns}
-    - a tokenizer instance.
-
-    {2 Raises}
-    - [Failure] if the JSON is malformed or uses an unsupported model/pre-tokenizer type. *)
+    @raise Failure if the JSON is malformed or uses an unsupported model or pre-tokenizer type. *)
 
 val from_pretrained : ?auth_token:string -> string -> t
-(** [from_pretrained ?auth_token model_id] downloads (if not cached) and loads the
-    tokenizer for the given HuggingFace model ID.
+(** [from_pretrained ?auth_token model_id] is the tokenizer of the Hugging Face model [model_id],
+    for instance ["openai-community/gpt2"], ["HuggingFaceTB/SmolLM2-135M"] or ["google/gemma-3-1b"].
 
-    Examples of model IDs:
-    - ["openai-community/gpt2"]
-    - ["HuggingFaceTB/SmolLM2-135M"]
-    - ["google/gemma-3-1b"] (requires auth token)
+    Its [tokenizer.json] is downloaded on first use into
+    [Dataset_utils.get_cache_dir "tokenizers"]; later calls read the cached copy.
 
-    Gated models require [auth_token] or the [HF_TOKEN] environment variable.
-
-    {2 Parameters}
-    - auth_token: optional HuggingFace API token for gated models.
-    - model_id: HuggingFace model identifier.
-
-    {2 Returns}
-    - a tokenizer instance.
-
-    {2 Raises}
-    - [Failure] on download error or unsupported tokenizer format. *)
+    @param auth_token
+      a Hugging Face access token, needed for gated models such as Gemma 3. Defaults to the
+      [HF_TOKEN] environment variable.
+    @raise Failure if the download fails or the tokenizer format is unsupported. *)
 
 val encode : t -> string -> int array
-(** [encode t s] tokenizes a UTF-8 string into an array of token IDs.
-
-    Returns [\[||\]] for an empty input string.
-
-    {2 Parameters}
-    - t: the tokenizer.
-    - s: the input UTF-8 string.
-
-    {2 Returns}
-    - an array of token IDs. *)
+(** [encode t s] is the token IDs of the UTF-8 string [s]; [[||]] if [s] is empty. *)
 
 val decode : t -> int array -> string
-(** [decode t ids] decodes an array of token IDs back into a UTF-8 string.
+(** [decode t ids] is the UTF-8 string that the token IDs [ids] stand for; [""] if [ids] is empty.
 
-    Returns [""] for an empty input array.
-
-    {2 Parameters}
-    - t: the tokenizer.
-    - ids: an array of token IDs.
-
-    {2 Returns}
-    - the decoded UTF-8 string.
-
-    {2 Raises}
-    - [Failure] if any token ID is not in the vocabulary or added tokens. *)
+    @raise Failure if an ID is not in the vocabulary. *)
 
 val vocab_size : t -> int
-(** [vocab_size t] returns the total number of tokens in the vocabulary,
-    including any added (special) tokens.
-
-    {2 Parameters}
-    - t: the tokenizer.
-
-    {2 Returns}
-    - the vocabulary size. *)
+(** [vocab_size t] is the number of tokens in the vocabulary of [t], added (special) tokens
+    included. *)
 
 val token_to_id : t -> string -> int option
-(** [token_to_id t token] looks up a token string's ID.
-
-    {2 Parameters}
-    - t: the tokenizer.
-    - token: the token string.
-
-    {2 Returns}
-    - [Some id] if the token is in the vocabulary, [None] otherwise. *)
+(** [token_to_id t token] is the ID of [token], or [None] if it is not in the vocabulary. *)
 
 val id_to_token : t -> int -> string option
-(** [id_to_token t id] looks up a token ID's string representation.
-
-    {2 Parameters}
-    - t: the tokenizer.
-    - id: the token ID.
-
-    {2 Returns}
-    - [Some token] if the ID is in the vocabulary, [None] otherwise. *)
+(** [id_to_token t id] is the token with the ID [id], or [None] if there is none. *)

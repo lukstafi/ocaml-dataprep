@@ -6,7 +6,7 @@ Initial release.
 
 - `Mnist`: MNIST and Fashion-MNIST, downloaded on first use and cached under
   `~/.cache/ocaml-dataprep/`.
-- `Cifar10`: CIFAR-10.
+- `Cifar10`: CIFAR-10, read from the binary distribution.
 - `Dataset_utils`: shared download/cache helpers. Downloads go to a `.part` file renamed
   atomically on success; the `CURL_CA_BUNDLE` / `SSL_CERT_FILE` environment overrides are honored
   when the linked libcurl ships without a CA bundle; when libcurl still fails, the system `curl`

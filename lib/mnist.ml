@@ -44,9 +44,6 @@ module Config = struct
     }
 end
 
-let mnist_config = Config.mnist
-let fashion_mnist_config = Config.fashion_mnist
-
 (* IDX parsing logic remains specific and local *)
 let read_int32_be s pos =
   let b1 = Char.code s.[pos] in
