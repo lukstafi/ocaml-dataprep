@@ -1,128 +1,75 @@
-(** Utilities for downloading and managing datasets. *)
+(** Downloading, caching and unpacking dataset files.
+
+    The functions that touch the network or the file system print progress messages on standard
+    output. *)
+
+(** {1 Cache} *)
 
 val get_cache_dir : string -> string
-(** Return the platform-specific cache directory path for the given dataset.
+(** [get_cache_dir name] is the directory where the dataset [name] is cached, with a trailing
+    directory separator. It is [name] under [~/.cache/ocaml-dataprep/datasets], or under
+    [%USERPROFILE%\AppData\Local\ocaml-dataprep\datasets] on Windows. The directory is not created.
 
-    The default location is "~/.cache/ocannl/datasets/[dataset_name]/".
+    @raise Failure if the home directory cannot be determined from the environment. *)
 
-    {2 Parameters}
-    - dataset_name: the name of the dataset.
+val mkdir_p : string -> unit
+(** [mkdir_p path] creates the directory [path] along with any missing parents. It does nothing if
+    [path] already is a directory.
 
-    {2 Returns}
-    - the cache directory path, including trailing slash. *)
+    @raise Failure if a component of [path] exists and is not a directory, or cannot be created. *)
+
+(** {1 Downloading} *)
 
 val download_file : string -> string -> unit
-(** Download a file from a URL to a destination path.
+(** [download_file url dest_path] downloads [url] to [dest_path], creating its parent directories.
 
-    Creates parent directories as needed, downloads the file from [url], and saves it to
-    [dest_path].
+    The data is written to [dest_path ^ ".part"] and renamed once complete, so an interrupted
+    download never leaves a partial [dest_path]. The [CURL_CA_BUNDLE] and [SSL_CERT_FILE]
+    environment variables are honored when they name an existing certificate bundle, and if libcurl
+    fails the system [curl] command is tried.
 
-    {2 Parameters}
-    - url: the source URL of the file.
-    - dest_path: local path to save the downloaded file.
-
-    {2 Raises}
-    - [Failure] on download or write error. *)
+    @raise Failure if both attempts fail. *)
 
 val download_file_with_headers : ?headers:string list -> string -> string -> unit
-(** Download a file from a URL to a destination path with optional HTTP headers.
-
-    Like [download_file] but accepts optional HTTP headers (e.g., for authentication).
-
-    {2 Parameters}
-    - headers: optional list of HTTP header strings (e.g., ["Authorization: Bearer ..."]).
-    - url: the source URL of the file.
-    - dest_path: local path to save the downloaded file.
-
-    {2 Raises}
-    - [Failure] on download or write error. *)
+(** Like {!download_file}, sending the additional HTTP [headers], for instance
+    [["Authorization: Bearer ..."]]. *)
 
 val ensure_file : string -> string -> unit
-(** Ensure a file exists at the given path, downloading if necessary.
+(** [ensure_file url dest_path] downloads [url] to [dest_path] with {!download_file} unless
+    [dest_path] already exists.
 
-    Checks if [dest_path] exists. If not, downloads the file from [url].
+    @raise Failure if the download fails. *)
 
-    {2 Parameters}
-    - url: the source URL of the file.
-    - dest_path: local path to ensure the file exists.
-
-    {2 Raises}
-    - [Failure] on download or write error. *)
+(** {1 Unpacking} *)
 
 val ensure_extracted_archive :
   url:string -> archive_path:string -> extract_dir:string -> check_file:string -> unit
-(** Ensure an archive is downloaded, extracted, and a file exists.
+(** [ensure_extracted_archive ~url ~archive_path ~extract_dir ~check_file] does nothing if
+    [check_file], a path relative to [extract_dir], exists. Otherwise it downloads [url] to
+    [archive_path] unless that exists, and extracts the archive into [extract_dir] with the system
+    [tar] command. Only [.tar.gz] archives are supported.
 
-    Checks if [check_file] (relative to [extract_dir]) exists. If not, downloads the archive from
-    [url] to [archive_path], extracts it into [extract_dir], and verifies [check_file] is present.
-    Currently supports only .tar.gz archives.
-
-    {2 Parameters}
-    - url: the source URL of the archive.
-    - archive_path: local path for the downloaded archive.
-    - extract_dir: directory to extract the archive into.
-    - check_file: relative path under [extract_dir] to verify extraction.
-
-    {2 Raises}
-    - [Failure] on download, extraction, or missing [check_file]. *)
+    @raise Failure
+      if the download or the extraction fails, the archive is of another type, or [check_file] is
+      still missing afterwards. *)
 
 val ensure_decompressed_gz : gz_path:string -> target_path:string -> bool
-(** Ensure a gzip-compressed file is decompressed to a target path.
+(** [ensure_decompressed_gz ~gz_path ~target_path] decompresses the gzip file [gz_path] to
+    [target_path] unless [target_path] already exists.
 
-    If [target_path] exists, does nothing and returns [true]. Otherwise, if [gz_path] exists,
-    decompresses it to [target_path].
+    @return [false] if neither file exists, [true] otherwise.
+    @raise Failure if [gz_path] is not valid gzip data. *)
 
-    {2 Parameters}
-    - gz_path: the path to the .gz file to decompress.
-    - target_path: the destination path for the decompressed file.
-
-    {2 Returns}
-    - [true] if [target_path] exists after the operation.
-    - [false] if [gz_path] does not exist.
-
-    {2 Raises}
-    - [Failure] on gzip decompression error. *)
+(** {1 Parsing} *)
 
 val parse_float_cell : context:(unit -> string) -> string -> float
-(** Parse a CSV cell as a float.
+(** [parse_float_cell ~context s] is [float_of_string s].
 
-    Attempts to convert [value] to a float. On failure, raises [Failure] with a descriptive message
-    including [context ()].
-
-    {2 Parameters}
-    - context: a function returning context information for error messages.
-    - value: the string to parse as a float.
-
-    {2 Returns}
-    - the parsed float.
-
-    {2 Raises}
-    - [Failure] if [value] cannot be parsed as a float. *)
+    @param context called on failure only, to describe where [s] came from.
+    @raise Failure if [s] is not a float, with a message that includes [context ()]. *)
 
 val parse_int_cell : context:(unit -> string) -> string -> int
-(** Parse a CSV cell as an integer.
+(** [parse_int_cell ~context s] is [int_of_string s].
 
-    Attempts to convert [value] to an int. On failure, raises [Failure] with a descriptive message
-    including [context ()].
-
-    {2 Parameters}
-    - context: a function returning context information for error messages.
-    - value: the string to parse as an int.
-
-    {2 Returns}
-    - the parsed integer.
-
-    {2 Raises}
-    - [Failure] if [value] cannot be parsed as an int. *)
-
-val mkdir_p : string -> unit
-(** Recursively create a directory and its parents.
-
-    Creates the directory at [path], along with any missing parent directories. If [path] already
-    exists as a directory, does nothing.
-
-    {2 Parameters}
-    - path: the directory path to create.
-
-    {2 Raises}
-    - [Unix.Unix_error] if creation fails for other reasons. *)
+    @param context called on failure only, to describe where [s] came from.
+    @raise Failure if [s] is not an integer, with a message that includes [context ()]. *)
