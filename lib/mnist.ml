@@ -156,6 +156,11 @@ let read_labels config filename =
   read_idx_file ~read_header ~create_array ~populate_array
     ~expected_magic:config.Config.label_magic_number config filename
 
+module For_tests = struct
+  let read_images = read_images Config.mnist
+  let read_labels = read_labels Config.mnist
+end
+
 let load ~fashion_mnist =
   let config = if fashion_mnist then Config.fashion_mnist else Config.mnist in
   ensure_dataset config;

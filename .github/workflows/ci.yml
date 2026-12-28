@@ -2,11 +2,12 @@ name: ci
 
 # Two tiers (lukstafi/ocaml-dataprep#6):
 # - hermetic: every push to main and every pull request. test_bpe's offline tests run against
-#   test/fixtures; the cached-reference tests skip because nothing fills the cache here, and the
-#   download tests are off. A network outage can never redden a PR.
-# - integration: weekly and on demand. RUN_INTEGRATION_TESTS=1 downloads the tokenizers from
-#   Hugging Face, then a second run exercises the cached GPT-2 / SmolLM2 reference ids against
-#   what was downloaded. Windows runs only here, where the curl-fallback download path matters.
+#   test/fixtures, and test_datasets exercises local parsers, generators and the names data site.
+#   The cached-reference tests skip because nothing fills the cache here. Download tests are off
+#   so these checks can run during an outage of a dataset host.
+# - integration: weekly and on demand. RUN_INTEGRATION_TESTS=1 tests the downloads for
+#   Hugging Face tokenizers, MNIST and CIFAR-10. A second run exercises the cached GPT-2 / SmolLM2
+#   reference ids. Windows runs only here, where the curl-fallback download path matters.
 
 on:
   push:
@@ -71,9 +72,12 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq
       - run: opam install . --deps-only --with-test
-      - name: Integration tests (download from Hugging Face)
-        run: opam exec -- dune build @runtest
+      # The site lookup uses the workspace installation, including inside the test sandbox.
+      # Quote Dune aliases so PowerShell passes them as literal arguments.
+      - run: opam exec -- dune build '@install'
+      - name: Integration tests (download tokenizers and datasets)
+        run: opam exec -- dune build '@runtest'
         env:
           RUN_INTEGRATION_TESTS: '1'
       - name: Cached reference tests (against the downloaded tokenizers)
-        run: opam exec -- dune build @runtest --force
+        run: opam exec -- dune build '@runtest' --force
