@@ -17,7 +17,10 @@ module Random_for_tests : Random = struct
     rand := logxor !rand (shift_left !rand 5);
     !rand
 
-  let init seed = rand := Int32.(add (of_int seed) 1l)
+  let init seed =
+    let state = Int32.(add (of_int seed) 1l) in
+    (* Zero traps xorshift. Use a fixed starting state outside those of small seeds. *)
+    rand := if Int32.equal state 0l then Int32.min_int else state
 
   let nonnegative_remainder bound =
     (* Reducing first avoids taking the absolute value of Int32.min_int. *)

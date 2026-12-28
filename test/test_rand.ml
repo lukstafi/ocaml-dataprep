@@ -1,11 +1,11 @@
 module Random = Dataprep__Rand.Random_for_tests
 module Half_moons = Dataprep.Half_moons
 
-let check_float_range () =
-  Random.init 5;
+let check_float_range seed draws () =
+  Random.init seed;
   let low = -0.1 and high = 0.1 in
   let below_midpoint = ref false and above_midpoint = ref false in
-  for _ = 1 to 100_000 do
+  for _ = 1 to draws do
     let value = Random.float_range low high in
     if not (low <= value && value <= high) then
       failwith (Printf.sprintf "draw %.17g outside [%g, %g]" value low high);
@@ -13,6 +13,23 @@ let check_float_range () =
     if value > 0. then above_midpoint := true
   done;
   if not (!below_midpoint && !above_midpoint) then failwith "both halves must be sampled"
+
+let int_draws seed count =
+  Random.init seed;
+  List.init count (fun _ -> Random.int 10000)
+
+let check_int_sequences () =
+  List.iter
+    (fun (seed, expected) ->
+      if int_draws seed (List.length expected) <> expected then
+        failwith (Printf.sprintf "integer sequence changed for seed %d" seed))
+    [ 0, [ 369; 4689; 1835; 9695; 8063; 5504 ]; 5, [ 2214; 6614; 2950; 6310; 2030; 1396 ] ]
+
+let check_wrapped_seed () =
+  if Sys.int_size > 32 then (
+    let alias = Int64.to_int 4_294_967_295L in
+    if int_draws alias 32 <> int_draws (-1) 32 then
+      failwith "the 32-bit alias of seed -1 must give the same sequence")
 
 let check_char () =
   Random.init 5;
@@ -65,6 +82,8 @@ let () =
       try check () with exn ->
         failed := true;
         Printf.eprintf "FAIL %s: %s\n" name (Printexc.to_string exn))
-    [ "float_range", check_float_range; "char", check_char; "int", check_int;
-      "Half_moons", check_half_moons ];
+    [ "float_range", check_float_range 5 100_000;
+      "float_range with seed -1", check_float_range (-1) 32;
+      "wrapped seed", check_wrapped_seed; "integer sequences", check_int_sequences;
+      "char", check_char; "int", check_int; "Half_moons", check_half_moons ];
   if !failed then exit 1
