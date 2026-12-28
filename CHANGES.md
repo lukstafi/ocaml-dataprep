@@ -1,3 +1,8 @@
+## 0.1.1 (unreleased)
+
+- Bound the noise added to each `Half_moons` coordinate by `noise_range`. With positive noise,
+  `Half_moons` generates different data for the same seed.
+
 ## 0.1.0 (2026-12-04)
 
 Initial release.

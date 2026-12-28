@@ -15,18 +15,17 @@ module type Random = sig
       implementations differ in which. *)
 
   val char : unit -> char
-  (** [char ()] draws a character. *)
+  (** [char ()] returns a character with code in [0] through [255]. *)
 
   val int : int -> int
-  (** [int high] draws an integer between [0] inclusive and [high] exclusive. *)
+  (** [int high] draws an integer between [0] inclusive and [high] exclusive. [high] must be
+      positive and representable as a signed 32-bit integer. *)
 end
 
 module Random_for_tests : Random
-(** A 32-bit xorshift generator whose raw draws are signed.
-
-    [float_range low high] therefore lies between [low -. (high -. low)] and [high], not between
-    [low] and [high], and [char ()] raises [Invalid_argument] on a negative draw. [int] takes the
-    absolute value and is within its bounds. *)
+(** A 32-bit xorshift generator. For ordered finite endpoints with a finite width,
+    [float_range low high] lies between [low] and [high], inclusive of either bound due to
+    floating-point rounding. *)
 
 module Random_for_dummy_tests : Random
 (** A counter in place of a generator: successive draws are consecutive values, wrapping at 10000.
