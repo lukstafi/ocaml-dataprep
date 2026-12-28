@@ -3,7 +3,8 @@
 - Bound the noise added to each `Half_moons` coordinate by `noise_range`. With positive noise,
   `Half_moons` generates different data for the same seed.
 - Fix a rare negative random draw in `Circles`. Its data for the same seed is otherwise unchanged.
-- Restore varied draws in `Half_moons` and `Circles` for seed `-1` and its 32-bit aliases.
+- Fix constant random draws in `Half_moons` and `Circles` for seed `-1` and its 32-bit aliases.
+  Their data for these seeds changes.
 
 ## 0.1.0 (2026-12-04)
 
