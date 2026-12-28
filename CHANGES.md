@@ -2,6 +2,7 @@
 
 - Reject CIFAR-10 batches with the wrong record count. MNIST and Fashion-MNIST publish
   decompressed files only after success and report truncated IDX files by name.
+- Gzip decompression refuses dangling symlinks and destinations that resolve to non-regular files.
 - Add `Mnist.For_tests` and `Cifar10.For_tests` entry points for parsing local fixtures.
 - Bound the noise added to each `Half_moons` coordinate by `noise_range`. With positive noise,
   `Half_moons` generates different data for the same seed.

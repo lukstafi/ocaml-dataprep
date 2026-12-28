@@ -235,11 +235,16 @@ let ensure_extracted_archive ~url ~archive_path ~extract_dir ~check_file =
   else Printf.printf "Found extracted file %s.\n%!" check_file_full_path
 
 let ensure_decompressed_gz ~gz_path ~target_path =
+  let target_kind stat =
+    try Some (stat target_path).Unix.st_kind
+    with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+  in
   let target_exists () =
-    match (Unix.lstat target_path).st_kind with
-    | Unix.S_REG -> true
+    match target_kind Unix.lstat with
+    | None -> false
+    | Some Unix.S_REG -> true
+    | Some Unix.S_LNK when target_kind Unix.stat = Some Unix.S_REG -> true
     | _ -> failwith (Printf.sprintf "Decompression target %s is not a regular file" target_path)
-    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
   in
   if target_exists () then (
     Printf.printf "Found decompressed file %s.\n%!" target_path;

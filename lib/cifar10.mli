@@ -14,7 +14,8 @@ val load :
 
     The binary distribution of the dataset is downloaded and extracted on first use into
     [Dataset_utils.get_cache_dir "cifar-10-bin"]; later calls read the cached copy. Progress
-    messages are printed on standard output.
+    messages are printed on standard output. To recover from an incomplete extraction, delete
+    the extracted [cifar-10-batches-bin] directory and retry.
 
     @raise Failure if the download or extraction fails, or a batch file has an incomplete record
       or has a record count other than 10000. *)
