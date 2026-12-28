@@ -81,7 +81,8 @@ let ensure_dataset config =
       else Printf.printf "Found decompressed file %s.\n%!" path)
     files_to_process
 
-let read_idx_file ~read_header ~create_array ~populate_array ~expected_magic config filename =
+let read_idx_file ~header_size ~read_header ~create_array ~populate_array ~expected_magic config
+    filename =
   Printf.printf "Reading %s file: %s\n%!" config.Config.name filename;
   let ic = open_in_bin filename in
   let s =
@@ -92,26 +93,32 @@ let read_idx_file ~read_header ~create_array ~populate_array ~expected_magic con
   in
   close_in ic;
 
+  let length = String.length s in
+  if length < header_size then
+    failwith
+      (Printf.sprintf "File %s has a short IDX header: expected %d bytes, found %d. Delete it and retry."
+         filename header_size length);
+
   let magic = read_int32_be s 0 in
   if magic <> expected_magic then
     failwith
       (Printf.sprintf "Invalid magic number %d in %s (expected %d)" magic filename expected_magic);
 
-  let dimensions, data_offset = read_header s in
+  let dimensions = read_header s in
   let total_items, data_len =
     match dimensions with
     | [| d1 |] -> (d1, d1)
     | [| d1; d2; d3 |] -> (d1, d1 * d2 * d3)
     | _ -> failwith "Unsupported dimension format"
   in
-  let expected_len = data_offset + data_len in
-  if String.length s <> expected_len then
+  let expected_len = header_size + data_len in
+  if length <> expected_len then
     failwith
-      (Printf.sprintf "File %s has unexpected length: %d vs %d (header offset %d, data len %d)"
-         filename (String.length s) expected_len data_offset data_len);
+      (Printf.sprintf "File %s has unexpected length: expected %d bytes, found %d. Delete it and retry."
+         filename expected_len length);
 
   let arr = create_array dimensions in
-  populate_array arr s data_offset total_items;
+  populate_array arr s header_size total_items;
   arr
 
 (* read_images and read_labels remain largely the same, just use the config passed in *)
@@ -120,7 +127,7 @@ let read_images config filename =
     let num_images = read_int32_be s 4 in
     let num_rows = read_int32_be s 8 in
     let num_cols = read_int32_be s 12 in
-    ([| num_images; num_rows; num_cols |], 16)
+    [| num_images; num_rows; num_cols |]
   in
   let create_array dims = Genarray.create int8_unsigned c_layout dims in
   let populate_array arr s offset _ =
@@ -139,13 +146,13 @@ let read_images config filename =
       done
     done
   in
-  read_idx_file ~read_header ~create_array ~populate_array
+  read_idx_file ~header_size:16 ~read_header ~create_array ~populate_array
     ~expected_magic:config.Config.image_magic_number config filename
 
 let read_labels config filename =
   let read_header s =
     let num_labels = read_int32_be s 4 in
-    ([| num_labels |], 8)
+    [| num_labels |]
   in
   let create_array dims = Genarray.create int8_unsigned c_layout dims in
   let populate_array arr s offset total_items =
@@ -153,7 +160,7 @@ let read_labels config filename =
       Genarray.set arr [| i |] (Char.code s.[offset + i])
     done
   in
-  read_idx_file ~read_header ~create_array ~populate_array
+  read_idx_file ~header_size:8 ~read_header ~create_array ~populate_array
     ~expected_magic:config.Config.label_magic_number config filename
 
 module For_tests = struct

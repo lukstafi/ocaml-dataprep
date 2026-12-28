@@ -14,7 +14,8 @@ val load :
 
     The four files are downloaded and decompressed on first use into
     [Dataset_utils.get_cache_dir "mnist/"] (["fashion-mnist/"] for Fashion-MNIST); later calls read
-    the cached copies. Progress messages are printed on standard output.
+    the cached copies. If a cached IDX file is truncated, delete the file named in the error and
+    retry. Progress messages are printed on standard output.
 
     @raise Failure if a download fails or a file is not a well-formed IDX file. *)
 

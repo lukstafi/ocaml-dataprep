@@ -16,7 +16,7 @@ let ensure_dataset () =
   ensure_extracted_archive ~url ~archive_path:tar_path ~extract_dir:base_dir
     ~check_file:test_batch_rel_path
 
-let read_cifar_batch filename =
+let read_cifar_batch ?expected_count filename =
   Printf.printf "Reading batch file: %s\n%!" filename;
   let ic = open_in_bin filename in
   let s =
@@ -33,6 +33,11 @@ let read_cifar_batch filename =
     failwith (Printf.sprintf "File %s has unexpected size %d" filename num_bytes);
 
   let num_images = num_bytes / bytes_per_image in
+  (match expected_count with
+  | Some expected when num_images <> expected ->
+      failwith
+        (Printf.sprintf "File %s: expected %d records, found %d" filename expected num_images)
+  | _ -> ());
   Printf.printf "Found %d images in %s.\n%!" num_images filename;
 
   let images = Genarray.create int8_unsigned c_layout [| num_images; 32; 32; 3 |] in
@@ -58,46 +63,38 @@ let read_cifar_batch filename =
   done;
   (images, labels)
 
+let load_batches ~dataset_dir ~records_per_batch =
+  let train_batches_files =
+    List.init 5 (fun i -> Filename.concat dataset_dir (Printf.sprintf "data_batch_%d.bin" (i + 1)))
+  in
+  let read = read_cifar_batch ~expected_count:records_per_batch in
+  let train_batches_data = List.map read train_batches_files in
+  let test_images, test_labels = read (Filename.concat dataset_dir "test_batch.bin") in
+
+  let total_train_images = List.length train_batches_files * records_per_batch in
+  (* Create the final training Genarray *)
+  let train_images = Genarray.create int8_unsigned c_layout [| total_train_images; 32; 32; 3 |] in
+  let train_labels = Genarray.create int8_unsigned c_layout [| total_train_images |] in
+
+  List.iteri
+    (fun index (batch_images, batch_labels) ->
+      let offset = index * records_per_batch in
+      let img_slice = Genarray.sub_left train_images offset records_per_batch in
+      let lbl_slice = Genarray.sub_left train_labels offset records_per_batch in
+      Genarray.blit batch_images img_slice;
+      Genarray.blit batch_labels lbl_slice)
+    train_batches_data;
+
+  ((train_images, train_labels), (test_images, test_labels))
+
 module For_tests = struct
-  let read_cifar_batch = read_cifar_batch
+  let read_cifar_batch filename = read_cifar_batch filename
+  let load_batches = load_batches
 end
 
 let load () =
   ensure_dataset ();
   Printf.printf "Loading CIFAR-10 dataset...\n%!";
-
-  let train_batches_files =
-    List.init 5 (fun i -> dataset_dir ^ Printf.sprintf "data_batch_%d.bin" (i + 1))
-  in
-  let train_batches_data = List.map read_cifar_batch train_batches_files in
-
-  let total_train_images = 50000 in
-  (* Create the final training Genarray *)
-  let train_images = Genarray.create int8_unsigned c_layout [| total_train_images; 32; 32; 3 |] in
-  let train_labels = Genarray.create int8_unsigned c_layout [| total_train_images |] in
-
-  let current_offset = ref 0 in
-  List.iter
-    (fun (batch_images, batch_labels) ->
-      let batch_size = (Genarray.dims batch_labels).(0) in
-      let img_slice_dims = [| batch_size; 32; 32; 3 |] in
-      let img_slice = Genarray.sub_left train_images !current_offset batch_size in
-      (* Ensure the slice has the expected dimensions before blitting *)
-      if Genarray.dims img_slice <> img_slice_dims then
-        failwith
-          (Printf.sprintf
-             "Internal error: train image slice dimension mismatch (expected %s, got %s)"
-             (String.concat "x" (Array.to_list (Array.map string_of_int img_slice_dims)))
-             (String.concat "x" (Array.to_list (Array.map string_of_int (Genarray.dims img_slice)))));
-
-      let lbl_slice = Genarray.sub_left train_labels !current_offset batch_size in
-      Genarray.blit batch_images img_slice;
-      Genarray.blit batch_labels lbl_slice;
-      current_offset := !current_offset + batch_size)
-    train_batches_data;
-
-  let test_batch_file = dataset_dir ^ "test_batch.bin" in
-  let test_images, test_labels = read_cifar_batch test_batch_file in
-
+  let batches = load_batches ~dataset_dir ~records_per_batch:10_000 in
   Printf.printf "CIFAR-10 loading complete.\n%!";
-  ((train_images, train_labels), (test_images, test_labels))
+  batches
