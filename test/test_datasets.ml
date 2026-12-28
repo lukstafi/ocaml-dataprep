@@ -7,15 +7,9 @@ let check_dims name expected array =
   if actual <> expected then
     failwith (Printf.sprintf "%s shape: expected %s, got %s" name (show expected) (show actual))
 
-let check_kind name expected array =
-  if Genarray.kind array <> expected then failwith (name ^ " has the wrong element type")
-
 let with_temp_dir f =
-  let marker = Filename.temp_file "dataprep-" ".tmp" in
-  Fun.protect ~finally:(fun () -> Sys.remove marker) (fun () ->
-      let dir = marker ^ ".d" in
-      Unix.mkdir dir 0o700;
-      Fun.protect ~finally:(fun () -> Unix.rmdir dir) (fun () -> f dir))
+  let dir = Filename.temp_dir "dataprep-" "" in
+  Fun.protect ~finally:(fun () -> Unix.rmdir dir) (fun () -> f dir)
 
 let with_in_dir dir f =
   let cwd = Sys.getcwd () in
@@ -114,22 +108,22 @@ let check_cifar10 () =
       with_fixture dir (Bytes.sub batch 0 (Bytes.length batch - 1)) (fun path ->
           expect_failure ("File " ^ path ^ " has unexpected size") (fun () -> read path)))
 
+type 'kind generated = (float, 'kind, c_layout) Genarray.t * (float, 'kind, c_layout) Genarray.t
+
 let check_half_moons () =
   let config = Half_moons.Config.{ default with seed = Some 5 } in
   let len = 3 in
-  let check kind (coordinates, labels) =
+  let check (coordinates, labels) =
     check_dims "half moons coordinates" [| 2 * len; 2 |] coordinates;
     check_dims "half moons labels" [| 2 * len; 1 |] labels;
-    check_kind "half moons coordinates" kind coordinates;
-    check_kind "half moons labels" kind labels;
     for row = 0 to (2 * len) - 1 do
       let expected = if row mod 2 = 0 then 1. else -1. in
       if Genarray.get labels [| row; 0 |] <> expected then
         failwith (Printf.sprintf "incorrect half moons label at row %d" row)
     done
   in
-  check float64 (Half_moons.generate ~config ~len ());
-  check float32 (Half_moons.generate_single_prec ~config ~len ())
+  check (Half_moons.generate ~config ~len () : float64_elt generated);
+  check (Half_moons.generate_single_prec ~config ~len () : float32_elt generated)
 
 let check_circles () =
   let config =
@@ -137,19 +131,17 @@ let check_circles () =
                       seed = Some 5 }
   in
   let len = 16 in
-  let check kind (images, labels) =
+  let check (images, labels) =
     check_dims "circles images" [| len; config.image_size; config.image_size; 1 |] images;
     check_dims "circles labels" [| len; 1 |] labels;
-    check_kind "circles images" kind images;
-    check_kind "circles labels" kind labels;
     for image = 0 to len - 1 do
       let count = Genarray.get labels [| image; 0 |] in
       if not (1. <= count && count <= float_of_int config.max_circles && count = floor count) then
         failwith (Printf.sprintf "invalid circle count %g at image %d" count image)
     done
   in
-  check float64 (Circles.generate ~config ~len ());
-  check float32 (Circles.generate_single_prec ~config ~len ())
+  check (Circles.generate ~config ~len () : float64_elt generated);
+  check (Circles.generate_single_prec ~config ~len () : float32_elt generated)
 
 let check_names () =
   with_temp_dir (fun dir ->
@@ -163,14 +155,40 @@ let check_names () =
               | "emma" :: "olivia" :: "ava" :: _ when List.length names = 32_033 -> ()
               | _ -> failwith "unexpected names.txt contents")))
 
-let check_download name train_count image_size load () =
+let check_download name train_count image_size load =
   Printf.printf "Loading %s (downloads enabled)\n%!" name;
   let ((train_images, train_labels), (test_images, test_labels)) = load () in
   check_dims (name ^ " training images") (Array.append [| train_count |] image_size) train_images;
   check_dims (name ^ " training labels") [| train_count |] train_labels;
   check_dims (name ^ " test images") (Array.append [| 10_000 |] image_size) test_images;
   check_dims (name ^ " test labels") [| 10_000 |] test_labels;
-  Printf.printf "PASS %s\n%!" name
+  (train_labels, test_labels)
+
+let check_cifar10_classes split expected labels =
+  let counts = Array.make 10 0 in
+  let labels = array1_of_genarray labels in
+  for i = 0 to Array1.dim labels - 1 do
+    let label = labels.{i} in
+    if label >= Array.length counts then
+      failwith (Printf.sprintf "CIFAR-10 %s label %d at index %d is out of range" split label i);
+    counts.(label) <- counts.(label) + 1
+  done;
+  Array.iteri
+    (fun label count ->
+      if count <> expected then
+        failwith (Printf.sprintf "CIFAR-10 %s class %d: expected %d labels, got %d"
+                    split label expected count))
+    counts
+
+let check_mnist_download () =
+  ignore (check_download "Mnist.load" 60_000 [| 28; 28 |]
+            (fun () -> Mnist.load ~fashion_mnist:false))
+
+let check_cifar10_download () =
+  let train, test = check_download "Cifar10.load" 50_000 [| 32; 32; 3 |] Cifar10.load in
+  (* The training arrays are preallocated at full size even if fewer records are read. *)
+  check_cifar10_classes "training" 5_000 train;
+  check_cifar10_classes "test" 1_000 test
 
 let () =
   let failed = ref false in
@@ -183,8 +201,8 @@ let () =
     [ "Mnist", check_mnist; "Cifar10", check_cifar10; "Half_moons", check_half_moons;
       "Circles", check_circles; "Names", check_names ];
   if Sys.getenv_opt "RUN_INTEGRATION_TESTS" = Some "1" then
-    List.iter run
-      [ "Mnist.load", check_download "Mnist.load" 60_000 [| 28; 28 |]
-                        (fun () -> Mnist.load ~fashion_mnist:false);
-        "Cifar10.load", check_download "Cifar10.load" 50_000 [| 32; 32; 3 |] Cifar10.load ];
+    List.iter
+      (fun (name, check) ->
+        run (name, fun () -> check (); Printf.printf "PASS %s\n%!" name))
+      [ "Mnist.load", check_mnist_download; "Cifar10.load", check_cifar10_download ];
   if !failed then exit 1
