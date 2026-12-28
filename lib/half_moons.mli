@@ -5,8 +5,8 @@
 module Config : sig
   type t = {
     noise_range : float;
-        (** Maximum absolute noise added to each coordinate before rounding. Use a nonnegative
-            value with a finite doubled range. With [0.] every point lies on its moon. *)
+        (** Maximum absolute noise added to each coordinate before rounding.
+            With [0.] every point lies on its moon to the chosen precision. *)
     seed : int option;
         (** If given, the random generator is reseeded first, making the result reproducible.
             Otherwise generation continues from the current state of the generator, which
