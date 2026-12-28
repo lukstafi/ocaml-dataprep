@@ -72,6 +72,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq
       - run: opam install . --deps-only --with-test
+      # The site lookup uses the workspace installation, including inside the test sandbox.
+      - run: opam exec -- dune build @install
       - name: Integration tests (download tokenizers and datasets)
         run: opam exec -- dune build @runtest
         env:
