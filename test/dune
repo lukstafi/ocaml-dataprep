@@ -1,3 +1,9 @@
 (test
  (name test_bpe)
+ (modules test_bpe)
  (libraries dataprep yojson uutf))
+
+(test
+ (name test_rand)
+ (modules test_rand)
+ (libraries dataprep))

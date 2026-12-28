@@ -11,23 +11,21 @@ module type Random = sig
   (** [init seed] resets the state, so that the following draws depend only on [seed]. *)
 
   val float_range : float -> float -> float
-  (** [float_range low high] draws a float from an interval set by [low] and [high]; the
-      implementations differ in which. *)
+  (** [float_range low high] draws a float in the closed interval from [low] to [high]
+      for ordered finite endpoints with a finite difference and a generator in its
+      documented state range. *)
 
   val char : unit -> char
-  (** [char ()] draws a character. *)
+  (** [char ()] returns a character with code in [0] through [255]. *)
 
   val int : int -> int
-  (** [int high] draws an integer between [0] inclusive and [high] exclusive. *)
+  (** [int high] draws an integer between [0] inclusive and [high] exclusive. [high] must be
+      positive and representable as a signed 32-bit integer. *)
 end
 
 module Random_for_tests : Random
-(** A 32-bit xorshift generator whose raw draws are signed.
-
-    [float_range low high] therefore lies between [low -. (high -. low)] and [high], not between
-    [low] and [high], and [char ()] raises [Invalid_argument] on a negative draw. [int] takes the
-    absolute value and is within its bounds. *)
+(** A 32-bit xorshift generator supporting every [init] seed. *)
 
 module Random_for_dummy_tests : Random
-(** A counter in place of a generator: successive draws are consecutive values, wrapping at 10000.
-    [float_range low high] lies between [low] and [high]. *)
+(** A counter in place of a generator. Seeds in [-1] through [9998] start a cycle of raw draws
+    from [1] through [9999], wrapping at [10000]. *)
