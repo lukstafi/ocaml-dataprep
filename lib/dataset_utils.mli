@@ -55,10 +55,13 @@ val ensure_extracted_archive :
 
 val ensure_decompressed_gz : gz_path:string -> target_path:string -> bool
 (** [ensure_decompressed_gz ~gz_path ~target_path] decompresses the gzip file [gz_path] to
-    [target_path] unless [target_path] already exists.
+    a temporary sibling of [target_path] and renames it after successful decompression.
+    An existing regular [target_path] or symlink to a regular file is reused. A process killed
+    during decompression may leave a temporary file, which later calls ignore.
 
     @return [false] if neither file exists, [true] otherwise.
-    @raise Failure if [gz_path] is not valid gzip data. *)
+    @raise Failure if [gz_path] is not valid gzip data or [target_path] is a dangling symlink or
+      resolves to a non-regular file. *)
 
 (** {1 Parsing} *)
 

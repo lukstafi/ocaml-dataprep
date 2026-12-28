@@ -63,6 +63,61 @@ let check_mnist () =
       with_fixture dir (idx [ 2049; 2 ] [ 9 ]) (fun path ->
           expect_failure ("File " ^ path ^ " has unexpected length:") (fun () -> read_labels path)))
 
+let check_short_idx_headers () =
+  with_temp_dir (fun dir ->
+      let open Mnist.For_tests in
+      let check read bytes =
+        with_fixture dir bytes (fun path ->
+            expect_failure ("File " ^ path ^ " has a short IDX header:") (fun () -> read path))
+      in
+      check read_images (Bytes.create 3);
+      check read_images (idx [ 2051; 2; 28 ] []);
+      check read_labels (idx [ 2049 ] []))
+
+let check_gzip_publish () =
+  with_temp_dir (fun dir ->
+      (* One gzip member containing 8192 'X' bytes, more than one decompression buffer. *)
+      let gzip = Bytes.of_string
+          "\031\139\008\000\000\000\000\000\002\255\237\193\001\013\000\000\000\194\160\154\
+           \239\159\196\028\110\064\001\000\000\000\000\000\000\000\239\006\220\088\115\045\
+           \000\032\000\000"
+      in
+      let truncated = Bytes.sub gzip 0 (Bytes.length gzip - 1) in
+      with_fixture dir truncated (fun gz_path ->
+          let target_path = Filename.concat dir "unpacked" in
+          let decompress () = Dataset_utils.ensure_decompressed_gz ~gz_path ~target_path in
+          Fun.protect
+            ~finally:(fun () ->
+              Array.iter
+                (fun name -> if name <> Filename.basename gz_path then
+                    Sys.remove (Filename.concat dir name))
+                (Sys.readdir dir))
+            (fun () ->
+              expect_failure ("Gzip error for " ^ gz_path ^ ":") decompress;
+              if Sys.readdir dir <> [| Filename.basename gz_path |] then
+                failwith "truncated gzip left an output file";
+              Out_channel.with_open_bin gz_path (fun oc -> output_bytes oc gzip);
+              if not (decompress ()) then failwith "retry did not decompress the repaired gzip";
+              if In_channel.with_open_bin target_path In_channel.input_all <> String.make 8192 'X'
+              then failwith "incorrect decompressed bytes")))
+
+let check_gzip_destination () =
+  with_temp_dir (fun dir ->
+      expect_failure ("Decompression target " ^ dir ^ " is not a regular file") (fun () ->
+          Dataset_utils.ensure_decompressed_gz ~gz_path:(Filename.concat dir "absent.gz")
+            ~target_path:dir))
+
+let check_gzip_symlink () =
+  if not Sys.win32 then
+    with_temp_dir (fun dir ->
+        with_fixture dir (Bytes.of_string "cached") (fun cached ->
+            let gz_path = Filename.concat dir "absent.gz" in
+            let target_path = Filename.concat dir "linked-cache" in
+            Unix.symlink cached target_path;
+            Fun.protect ~finally:(fun () -> Sys.remove target_path) (fun () ->
+                if not (Dataset_utils.ensure_decompressed_gz ~gz_path ~target_path) then
+                  failwith "gzip helper did not reuse the linked cache")))
+
 let check_cifar10 () =
   with_temp_dir (fun dir ->
       let record_size = 1 + (3 * 32 * 32) in
@@ -107,6 +162,53 @@ let check_cifar10 () =
             classes);
       with_fixture dir (Bytes.sub batch 0 (Bytes.length batch - 1)) (fun path ->
           expect_failure ("File " ^ path ^ " has unexpected size") (fun () -> read path)))
+
+let with_cifar10_cache ~records_in_batch f =
+  with_temp_dir (fun dataset_dir ->
+      let filenames = List.init 5 (fun i -> Printf.sprintf "data_batch_%d.bin" (i + 1)) in
+      let filenames = filenames @ [ "test_batch.bin" ] in
+      let path name = Filename.concat dataset_dir name in
+      Fun.protect
+        ~finally:(fun () ->
+          List.iter (fun name -> if Sys.file_exists (path name) then Sys.remove (path name))
+            filenames)
+        (fun () ->
+          List.iteri
+            (fun batch name ->
+              let count = records_in_batch name in
+              let bytes = Bytes.make (3073 * count) '\000' in
+              for record = 0 to count - 1 do
+                let offset = 3073 * record in
+                Bytes.set_uint8 bytes offset ((batch + record) mod 10);
+                Bytes.set_uint8 bytes (offset + 1) (1 + (2 * batch) + record)
+              done;
+              Out_channel.with_open_bin (path name) (fun oc -> output_bytes oc bytes))
+            filenames;
+          f dataset_dir))
+
+let check_cifar_count batch_name () =
+  let records_in_batch name = if name = batch_name then 1 else 2 in
+  with_cifar10_cache ~records_in_batch (fun dataset_dir ->
+      let path = Filename.concat dataset_dir batch_name in
+      expect_failure (Printf.sprintf "File %s: expected 2 records, found 1" path)
+        (fun () -> Cifar10.For_tests.load_batches ~dataset_dir ~records_per_batch:2))
+
+let check_cifar_batch_order () =
+  with_cifar10_cache ~records_in_batch:(fun _ -> 2) (fun dataset_dir ->
+      let train, test = Cifar10.For_tests.load_batches ~dataset_dir ~records_per_batch:2 in
+      let check batches first_batch (images, labels) =
+        let count = 2 * batches in
+        check_dims "CIFAR-10 assembled images" [| count; 32; 32; 3 |] images;
+        check_dims "CIFAR-10 assembled labels" [| count |] labels;
+        for row = 0 to count - 1 do
+          let batch = first_batch + (row / 2) and record = row mod 2 in
+          if Genarray.get labels [| row |] <> (batch + record) mod 10
+             || Genarray.get images [| row; 0; 0; 0 |] <> 1 + (2 * batch) + record
+          then failwith (Printf.sprintf "wrong CIFAR-10 record %d from batch %d" record batch)
+        done
+      in
+      check 5 0 train;
+      check 1 5 test)
 
 type 'kind generated = (float, 'kind, c_layout) Genarray.t * (float, 'kind, c_layout) Genarray.t
 
@@ -186,7 +288,6 @@ let check_mnist_download () =
 
 let check_cifar10_download () =
   let train, test = check_download "Cifar10.load" 50_000 [| 32; 32; 3 |] Cifar10.load in
-  (* The training arrays are preallocated at full size even if fewer records are read. *)
   check_cifar10_classes "training" 5_000 train;
   check_cifar10_classes "test" 1_000 test
 
@@ -198,7 +299,12 @@ let () =
       Printf.eprintf "FAIL %s: %s\n%!" name (Printexc.to_string exn)
   in
   List.iter run
-    [ "Mnist", check_mnist; "Cifar10", check_cifar10; "Half_moons", check_half_moons;
+    [ "Mnist", check_mnist; "short IDX headers", check_short_idx_headers;
+      "gzip publication", check_gzip_publish; "gzip destination", check_gzip_destination;
+      "gzip linked cache", check_gzip_symlink;
+      "Cifar10", check_cifar10; "short CIFAR training batch", check_cifar_count "data_batch_5.bin";
+      "short CIFAR test batch", check_cifar_count "test_batch.bin";
+      "CIFAR batch ordering", check_cifar_batch_order; "Half_moons", check_half_moons;
       "Circles", check_circles; "Names", check_names ];
   if Sys.getenv_opt "RUN_INTEGRATION_TESTS" = Some "1" then
     List.iter

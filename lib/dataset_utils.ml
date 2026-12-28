@@ -235,24 +235,46 @@ let ensure_extracted_archive ~url ~archive_path ~extract_dir ~check_file =
   else Printf.printf "Found extracted file %s.\n%!" check_file_full_path
 
 let ensure_decompressed_gz ~gz_path ~target_path =
-  if Sys.file_exists target_path then (
+  let target_kind stat =
+    try Some (stat target_path).Unix.st_kind
+    with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+  in
+  let target_exists () =
+    match target_kind Unix.lstat with
+    | None -> false
+    | Some Unix.S_REG -> true
+    | Some Unix.S_LNK when target_kind Unix.stat = Some Unix.S_REG -> true
+    | _ -> failwith (Printf.sprintf "Decompression target %s is not a regular file" target_path)
+  in
+  if target_exists () then (
     Printf.printf "Found decompressed file %s.\n%!" target_path;
     true)
   else if Sys.file_exists gz_path then (
     Printf.printf "Decompressing %s ...\n%!" gz_path;
     try
-      let ic = Gzip.open_in gz_path in
-      let oc = open_out_bin target_path in
-      let buf = Bytes.create 4096 in
-      let rec loop () =
-        let n = Gzip.input ic buf 0 4096 in
-        if n > 0 then (
-          output oc buf 0 n;
-          loop ())
+      (* Each writer needs its own sibling file so concurrent calls cannot publish each
+         other's partial output. Close it before renaming, including on Windows. *)
+      let part_path, oc =
+        Filename.open_temp_file ~temp_dir:(Filename.dirname target_path) ~mode:[ Open_binary ]
+          ~perms:0o666 "dataprep-" ".part"
       in
-      loop ();
-      Gzip.close_in ic;
-      close_out oc;
+      Fun.protect
+        ~finally:(fun () ->
+          close_out_noerr oc;
+          try Sys.remove part_path with Sys_error _ -> ())
+        (fun () ->
+          let ic = Gzip.open_in gz_path in
+          Fun.protect ~finally:(fun () -> Gzip.close_in ic) (fun () ->
+              let buf = Bytes.create 4096 in
+              let rec loop () =
+                let n = Gzip.input ic buf 0 (Bytes.length buf) in
+                if n > 0 then (
+                  output oc buf 0 n;
+                  loop ())
+              in
+              loop ());
+          close_out oc;
+          if not (target_exists ()) then Sys.rename part_path target_path);
       Printf.printf "Decompressed to %s.\n%!" target_path;
       true
     with Gzip.Error msg -> failwith (Printf.sprintf "Gzip error for %s: %s" gz_path msg))
