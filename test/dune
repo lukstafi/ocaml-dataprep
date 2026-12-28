@@ -14,6 +14,7 @@
  (libraries dataprep unix)
  (deps
   (package dataprep)
+  (env_var RUN_INTEGRATION_TESTS)
   (sandbox always))
  ; The cache root is captured during library initialization. Keep downloads in the sandbox.
  (action
