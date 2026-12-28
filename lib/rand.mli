@@ -3,7 +3,8 @@
 
     This module is internal, not re-exported by {!Dataprep}. {!Half_moons} and {!Circles} draw from
     {!Random_for_tests}, and what they generate for a given seed is pinned by their users' test
-    expectations, so the sequences below must not change. *)
+    expectations, so the sequences below must not change. Before the first opam release, the
+    sequence for seed [-1] and its 32-bit aliases was corrected to escape the zero state. *)
 
 (** A generator with a single global state. *)
 module type Random = sig
@@ -24,7 +25,8 @@ module type Random = sig
 end
 
 module Random_for_tests : Random
-(** A 32-bit xorshift generator supporting every [init] seed. *)
+(** A 32-bit xorshift generator. Every [init] seed starts from a nonzero state. Seeds congruent to
+    [-1] modulo [2^32] share a fixed starting state. *)
 
 module Random_for_dummy_tests : Random
 (** A counter in place of a generator. Seeds in [-1] through [9998] start a cycle of raw draws
