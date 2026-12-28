@@ -1,0 +1,190 @@
+open Bigarray
+open Dataprep
+
+let check_dims name expected array =
+  let show dims = String.concat " x " (List.map string_of_int (Array.to_list dims)) in
+  let actual = Genarray.dims array in
+  if actual <> expected then
+    failwith (Printf.sprintf "%s shape: expected %s, got %s" name (show expected) (show actual))
+
+let check_kind name expected array =
+  if Genarray.kind array <> expected then failwith (name ^ " has the wrong element type")
+
+let with_temp_dir f =
+  let marker = Filename.temp_file "dataprep-" ".tmp" in
+  Fun.protect ~finally:(fun () -> Sys.remove marker) (fun () ->
+      let dir = marker ^ ".d" in
+      Unix.mkdir dir 0o700;
+      Fun.protect ~finally:(fun () -> Unix.rmdir dir) (fun () -> f dir))
+
+let with_in_dir dir f =
+  let cwd = Sys.getcwd () in
+  Unix.chdir dir;
+  Fun.protect ~finally:(fun () -> Unix.chdir cwd) f
+
+let with_fixture dir bytes f =
+  let path, output = Filename.open_temp_file ~temp_dir:dir ~mode:[ Open_binary ] "fixture-" ".bin" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      Fun.protect ~finally:(fun () -> close_out output) (fun () -> output_bytes output bytes);
+      f path)
+
+let expect_failure prefix f =
+  match f () with
+  | _ -> failwith ("accepted malformed input expected to fail with: " ^ prefix)
+  | exception Failure message when String.starts_with ~prefix message -> ()
+
+let idx header payload =
+  let offset = 4 * List.length header in
+  let bytes = Bytes.create (offset + List.length payload) in
+  List.iteri (fun i value -> Bytes.set_int32_be bytes (4 * i) (Int32.of_int value)) header;
+  List.iteri (fun i value -> Bytes.set_uint8 bytes (offset + i) value) payload;
+  bytes
+
+let check_mnist () =
+  with_temp_dir (fun dir ->
+      let open Mnist.For_tests in
+      let pixels = [ 13; 255; 137; 42; 8; 101; 230; 50; 74; 99; 151; 27 ] in
+      with_fixture dir (idx [ 2051; 2; 2; 3 ] pixels) (fun path ->
+          let images = read_images path in
+          check_dims "IDX images" [| 2; 2; 3 |] images;
+          List.iteri
+            (fun i expected ->
+              let image = i / 6 and row = (i mod 6) / 3 and col = i mod 3 in
+              let actual = Genarray.get images [| image; row; col |] in
+              if actual <> expected then
+                failwith (Printf.sprintf "IDX pixel [%d,%d,%d]: expected %d, got %d"
+                            image row col expected actual))
+            pixels);
+      with_fixture dir (idx [ 2049; 2 ] [ 9; 4 ]) (fun path ->
+          let labels = read_labels path in
+          check_dims "IDX labels" [| 2 |] labels;
+          if Genarray.get labels [| 0 |] <> 9 || Genarray.get labels [| 1 |] <> 4 then
+            failwith "incorrect IDX labels");
+      with_fixture dir (idx [ 2049; 2; 2; 3 ] pixels) (fun path ->
+          expect_failure "Invalid magic number" (fun () -> read_images path));
+      with_fixture dir (idx [ 2051; 2; 2; 3 ] [ 13 ]) (fun path ->
+          expect_failure ("File " ^ path ^ " has unexpected length:") (fun () -> read_images path));
+      with_fixture dir (idx [ 2051; 2 ] [ 9; 4 ]) (fun path ->
+          expect_failure "Invalid magic number" (fun () -> read_labels path));
+      with_fixture dir (idx [ 2049; 2 ] [ 9 ]) (fun path ->
+          expect_failure ("File " ^ path ^ " has unexpected length:") (fun () -> read_labels path)))
+
+let check_cifar10 () =
+  with_temp_dir (fun dir ->
+      let record_size = 1 + (3 * 32 * 32) in
+      let pixel image row col channel =
+        (1 + (image * 37) + (row * 11) + col + (channel * 59)) mod 256
+      in
+      let classes = [| 8; 3 |] in
+      let batch = Bytes.create (Array.length classes * record_size) in
+      Array.iteri
+        (fun image label ->
+          let base = image * record_size in
+          Bytes.set_uint8 batch base label;
+          for channel = 0 to 2 do
+            for row = 0 to 31 do
+              for col = 0 to 31 do
+                let offset = base + 1 + (channel * 1024) + (row * 32) + col in
+                Bytes.set_uint8 batch offset (pixel image row col channel)
+              done
+            done
+          done)
+        classes;
+      let read = Cifar10.For_tests.read_cifar_batch in
+      with_fixture dir batch (fun path ->
+          let images, labels = read path in
+          check_dims "CIFAR-10 images" [| 2; 32; 32; 3 |] images;
+          check_dims "CIFAR-10 labels" [| 2 |] labels;
+          Array.iteri
+            (fun image expected ->
+              if Genarray.get labels [| image |] <> expected then
+                failwith (Printf.sprintf "incorrect CIFAR-10 label at image %d" image);
+              for row = 0 to 31 do
+                for col = 0 to 31 do
+                  for channel = 0 to 2 do
+                    let expected = pixel image row col channel in
+                    let actual = Genarray.get images [| image; row; col; channel |] in
+                    if actual <> expected then
+                      failwith (Printf.sprintf "CIFAR-10 pixel [%d,%d,%d,%d]: expected %d, got %d"
+                                  image row col channel expected actual)
+                  done
+                done
+              done)
+            classes);
+      with_fixture dir (Bytes.sub batch 0 (Bytes.length batch - 1)) (fun path ->
+          expect_failure ("File " ^ path ^ " has unexpected size") (fun () -> read path)))
+
+let check_half_moons () =
+  let config = Half_moons.Config.{ default with seed = Some 5 } in
+  let len = 3 in
+  let check kind (coordinates, labels) =
+    check_dims "half moons coordinates" [| 2 * len; 2 |] coordinates;
+    check_dims "half moons labels" [| 2 * len; 1 |] labels;
+    check_kind "half moons coordinates" kind coordinates;
+    check_kind "half moons labels" kind labels;
+    for row = 0 to (2 * len) - 1 do
+      let expected = if row mod 2 = 0 then 1. else -1. in
+      if Genarray.get labels [| row; 0 |] <> expected then
+        failwith (Printf.sprintf "incorrect half moons label at row %d" row)
+    done
+  in
+  check float64 (Half_moons.generate ~config ~len ());
+  check float32 (Half_moons.generate_single_prec ~config ~len ())
+
+let check_circles () =
+  let config =
+    Circles.Config.{ image_size = 9; max_radius = 3; min_radius = 1; max_circles = 4;
+                      seed = Some 5 }
+  in
+  let len = 16 in
+  let check kind (images, labels) =
+    check_dims "circles images" [| len; config.image_size; config.image_size; 1 |] images;
+    check_dims "circles labels" [| len; 1 |] labels;
+    check_kind "circles images" kind images;
+    check_kind "circles labels" kind labels;
+    for image = 0 to len - 1 do
+      let count = Genarray.get labels [| image; 0 |] in
+      if not (1. <= count && count <= float_of_int config.max_circles && count = floor count) then
+        failwith (Printf.sprintf "invalid circle count %g at image %d" count image)
+    done
+  in
+  check float64 (Circles.generate ~config ~len ());
+  check float32 (Circles.generate_single_prec ~config ~len ())
+
+let check_names () =
+  with_temp_dir (fun dir ->
+      (* The parent is private too, so ../data/names.txt cannot satisfy the lookup. *)
+      let work = Filename.concat dir "empty" in
+      Unix.mkdir work 0o700;
+      Fun.protect ~finally:(fun () -> Unix.rmdir work) (fun () ->
+          with_in_dir work (fun () ->
+              let names = Names.read_names () in
+              match names with
+              | "emma" :: "olivia" :: "ava" :: _ when List.length names = 32_033 -> ()
+              | _ -> failwith "unexpected names.txt contents")))
+
+let check_download name train_count image_size load () =
+  Printf.printf "Loading %s (downloads enabled)\n%!" name;
+  let ((train_images, train_labels), (test_images, test_labels)) = load () in
+  check_dims (name ^ " training images") (Array.append [| train_count |] image_size) train_images;
+  check_dims (name ^ " training labels") [| train_count |] train_labels;
+  check_dims (name ^ " test images") (Array.append [| 10_000 |] image_size) test_images;
+  check_dims (name ^ " test labels") [| 10_000 |] test_labels;
+  Printf.printf "PASS %s\n%!" name
+
+let () =
+  let failed = ref false in
+  let run (name, check) =
+    try check () with exn ->
+      failed := true;
+      Printf.eprintf "FAIL %s: %s\n%!" name (Printexc.to_string exn)
+  in
+  List.iter run
+    [ "Mnist", check_mnist; "Cifar10", check_cifar10; "Half_moons", check_half_moons;
+      "Circles", check_circles; "Names", check_names ];
+  if Sys.getenv_opt "RUN_INTEGRATION_TESTS" = Some "1" then
+    List.iter run
+      [ "Mnist.load", check_download "Mnist.load" 60_000 [| 28; 28 |]
+                        (fun () -> Mnist.load ~fashion_mnist:false);
+        "Cifar10.load", check_download "Cifar10.load" 50_000 [| 32; 32; 3 |] Cifar10.load ];
+  if !failed then exit 1

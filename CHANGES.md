@@ -1,5 +1,6 @@
 ## 0.1.1 (unreleased)
 
+- Add `Mnist.For_tests` and `Cifar10.For_tests` entry points for parsing local fixtures.
 - Bound the noise added to each `Half_moons` coordinate by `noise_range`. With positive noise,
   `Half_moons` generates different data for the same seed.
 - Fix a rare negative random draw in `Circles`. Its data for the same seed is otherwise unchanged.

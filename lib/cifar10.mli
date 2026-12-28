@@ -17,3 +17,11 @@ val load :
     messages are printed on standard output.
 
     @raise Failure if the download or extraction fails, or a batch file has an unexpected size. *)
+
+module For_tests : sig
+  val read_cifar_batch :
+    string ->
+    (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t
+    * (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t
+end
+(** Test access to the parser for a local CIFAR-10 binary batch. *)

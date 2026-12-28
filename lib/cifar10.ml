@@ -58,6 +58,10 @@ let read_cifar_batch filename =
   done;
   (images, labels)
 
+module For_tests = struct
+  let read_cifar_batch = read_cifar_batch
+end
+
 let load () =
   ensure_dataset ();
   Printf.printf "Loading CIFAR-10 dataset...\n%!";

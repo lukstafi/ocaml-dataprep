@@ -7,3 +7,16 @@
  (name test_rand)
  (modules test_rand)
  (libraries dataprep))
+
+(test
+ (name test_datasets)
+ (modules test_datasets)
+ (libraries dataprep unix)
+ (deps
+  (package dataprep)
+  (sandbox always))
+ ; The cache root is captured during library initialization. Keep downloads in the sandbox.
+ (action
+  (setenv HOME .
+   (setenv USERPROFILE .
+    (run %{test})))))

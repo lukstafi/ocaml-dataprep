@@ -17,3 +17,12 @@ val load :
     the cached copies. Progress messages are printed on standard output.
 
     @raise Failure if a download fails or a file is not a well-formed IDX file. *)
+
+module For_tests : sig
+  val read_images :
+    string -> (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t
+
+  val read_labels :
+    string -> (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t
+end
+(** Test access to the MNIST parsers for uncompressed local IDX files. *)
