@@ -13,7 +13,10 @@
  (modules test_datasets)
  (libraries dataprep unix threads.posix zip)
  (deps
+  ; Both are for the names data site. Dune 3.25 stages the package in a directory of its own, but
+  ; still looks for sites where the install alias puts them (ocaml/dune#17031).
   (package dataprep)
+  (alias ../install)
   (env_var RUN_INTEGRATION_TESTS)
   (sandbox always))
  ; The cache root is captured during library initialization. Keep downloads in the sandbox.
