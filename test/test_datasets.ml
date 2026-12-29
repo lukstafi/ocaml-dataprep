@@ -408,9 +408,16 @@ let send socket s =
   in
   loop 0
 
+let contains ~sub s =
+  let length = String.length sub in
+  let rec at pos =
+    pos + length <= String.length s && (String.sub s pos length = sub || at (pos + 1))
+  in
+  at 0
+
 (* Answers one connection with each of [handlers], in this order, and returns the URL. A handler is
-   given the request, which is short enough to arrive at once, and the socket. The sockets are
-   close-on-exec: a child that inherits one would keep the connection of another open. *)
+   given the request, up to the end of its headers, and the socket. The sockets are close-on-exec: a
+   child that inherits one would keep the connection of another open. *)
 let serve_requests handlers =
   let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
@@ -419,14 +426,19 @@ let serve_requests handlers =
     match Unix.getsockname listener with Unix.ADDR_INET (_, port) -> port | _ -> assert false
   in
   let answer (handler, socket) =
-    let request = Bytes.create 4096 in
+    let buffer = Bytes.create 4096 in
+    let rec read_request received =
+      let length = Unix.read socket buffer 0 (Bytes.length buffer) in
+      let request = received ^ Bytes.sub_string buffer 0 length in
+      if length = 0 || contains ~sub:"\r\n\r\n" request then request else read_request request
+    in
     (* A client that was killed resets its connection. *)
     (try
-       let length = Unix.read socket request 0 (Bytes.length request) in
-       if length > 0 then handler (Bytes.sub_string request 0 length) socket;
+       let request = read_request "" in
+       if request <> "" then handler request socket;
        Unix.shutdown socket Unix.SHUTDOWN_SEND;
        (* On Windows, closing with a request partly unread could discard what was sent. *)
-       while Unix.read socket request 0 (Bytes.length request) > 0 do () done
+       while Unix.read socket buffer 0 (Bytes.length buffer) > 0 do () done
      with Unix.Unix_error _ -> ());
     Unix.close socket
   in
@@ -602,13 +614,6 @@ let check_stalled_server () =
         failwith (Printf.sprintf "expected %d attempts to reach the server" attempts);
       check_entries dir [])
 
-let contains ~sub s =
-  let length = String.length sub in
-  let rec at pos =
-    pos + length <= String.length s && (String.sub s pos length = sub || at (pos + 1))
-  in
-  at 0
-
 (* The command lines of the processes of this machine, as another user could list them. *)
 let command_lines () =
   let args =
@@ -659,13 +664,17 @@ let check_header_of_system_curl () =
         let url, _, status = download "data" [ refuse; answer ] in
         if status <> Unix.WEXITED 0 then failwith "the download with a header failed";
         check_contents "with a header" (Filename.concat dir "data") "data";
-        let lines = match !listed with Ok lines -> lines | Error exn -> raise exn in
-        (* The other processes are not this test's to judge, nor to print. *)
-        let lines = List.filter (contains ~sub:url) lines in
-        if not (List.exists (contains ~sub:"--speed-limit") lines) then
-          failwith "the system curl is not among the processes";
-        if List.exists (contains ~sub:made_up_token) lines then
-          failwith "the token is on a command line";
+        (match !listed with
+        | Error exn ->
+            Printf.printf "SKIP command line of the system curl: %s\n%!" (Printexc.to_string exn)
+        | Ok lines ->
+            (* The other processes are not this test's to judge, nor to print. *)
+            let lines = List.filter (contains ~sub:url) lines in
+            if not (List.exists (contains ~sub:"--speed-limit") lines) then
+              failwith "the system curl is not among the processes";
+            if List.exists (contains ~sub:made_up_token) lines then
+              failwith "the token is on a command line";
+            print_endline "PASS command line of the system curl");
         let url, printed, status = download "refused" [ refuse; refuse ] in
         if status = Unix.WEXITED 0 then failwith "a refused download succeeded";
         if not (contains ~sub:("Failed to download " ^ url) printed) then

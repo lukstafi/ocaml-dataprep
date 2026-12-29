@@ -130,7 +130,9 @@ let stall_bytes_per_second = 1000
 let default_stall_seconds = 60
 
 (* Runs [exe] with [input] as its standard input. This process keeps the read end of the pipe open
-   until everything is written, so that an [exe] that ends early causes no SIGPIPE here. *)
+   until everything is written, so that an [exe] that ends early causes no SIGPIPE here. The price:
+   an [exe] that ends without reading an [input] larger than the buffer of the pipe (at least 4 KB)
+   is waited for without end. Do not use it for one that may refuse its arguments first. *)
 let run_with_input exe args input =
   let input_read, input_write = Unix.pipe ~cloexec:true () in
   let oc = Unix.out_channel_of_descr input_write in
@@ -192,7 +194,8 @@ let system_curl_download ~stall_seconds ~headers url part_path =
   (* [-q], which must come first, keeps out the configuration file of the user: it could limit the
      total time, or have the output written to another file. *)
   (* The headers go through the standard input, since other users of the machine may read the
-     command line, and a header may hold a token. *)
+     command line, and a header may hold a token. A file could outlive a killed process. curl reads
+     them before it looks at the arguments that follow. *)
   let args =
     [ "-q"; "--config"; "-"; "-fL" ] @ stall_args @ [ "-o"; part_path ] @ revoke_args @ [ url ]
   in
