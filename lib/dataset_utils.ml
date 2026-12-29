@@ -240,10 +240,20 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
     h#set_useragent "ocaml-dataprep/0.1.0";
     configure_ca h;
     if headers <> [] then h#set_httpheader headers;
+    let final_exn exn =
+      Error (Final (Printf.sprintf "Download exception: %s" (Printexc.to_string exn)))
+    in
+    (* The bindings discard an exception of the callback, and the errors of libcurl do not tell it
+       from others in every case. Without a buffer, each write happens in the callback. *)
+    let write_error = ref None in
+    Out_channel.set_buffered oc false;
     let result =
       try
         h#set_writefunction (fun s ->
-            output_string oc s;
+            (try output_string oc s
+             with exn ->
+               write_error := Some exn;
+               raise exn);
             String.length s);
         let transfer =
           match h#perform with
@@ -262,22 +272,19 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
               Some (Printf.sprintf "%d from the proxy" proxy_status)
           | Error _ -> None
         in
-        match http_error with
-        (* Before the file is closed: whether the page of an error can be written does not matter. *)
-        | Some status -> Error (Final ("HTTP Error: " ^ status))
-        | None -> (
-            (* Writes what is left in the buffer. When the file cannot be written, this fails, also
-               if that was already the reason for the error of libcurl. *)
+        (* The order is part of the interface. *)
+        match (http_error, !write_error, transfer) with
+        | Some status, _, _ -> Error (Final ("HTTP Error: " ^ status))
+        | None, Some exn, _ -> final_exn exn
+        (* Not a pattern: [code] is outside of its type for the errors that the bindings do not
+           know. *)
+        | None, None, Error (code, msg) when code = Curl.CURLE_TOO_MANY_REDIRECTS ->
+            Error (Final ("Curl error: " ^ msg))
+        | None, None, Error (_, msg) -> Error (Libcurl_failed ("Curl error: " ^ msg))
+        | None, None, Ok () ->
             close_out oc;
-            match transfer with
-            | Ok () -> Ok ()
-            | Error (code, msg) ->
-                let msg = "Curl error: " ^ msg in
-                (* Not a pattern: [code] is outside of its type for the errors that the bindings do
-                   not know. *)
-                if code = Curl.CURLE_TOO_MANY_REDIRECTS then Error (Final msg)
-                else Error (Libcurl_failed msg))
-      with exn -> Error (Final (Printf.sprintf "Download exception: %s" (Printexc.to_string exn)))
+            Ok ()
+      with exn -> final_exn exn
     in
     (* Closed before the system curl writes to the file, and before the rename on Windows. *)
     close_out_noerr oc;

@@ -805,10 +805,10 @@ let check_full_disk () =
           send socket (String.make sent 'x')
         in
         check "full disk" "Download exception: " (send_part ~length:100_000 100_000);
-        (* Less than the buffer of the channel, which is written when it is closed. *)
-        check "full disk, buffered page of an error" "HTTP Error: 401"
+        (* Less than the buffer that a channel has by default. *)
+        check "full disk, page of an error" "HTTP Error: 401"
           (send_part ~status:401 ~length:4096 4096);
-        check "full disk, buffered part of a file" "Download exception: "
+        check "full disk, part of a file" "Download exception: "
           (send_part ~length:8192 4096))
 
 let check_download_destination () =
