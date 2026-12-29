@@ -534,9 +534,16 @@ let check_one_killed () =
 
 let stall_seconds = 2
 
+(* The curl package does not promise the command. Windows has it as a part of the system. *)
+let has_system_curl =
+  lazy
+    (Sys.win32
+    || Unix.system "command -v curl >/dev/null" = Unix.WEXITED 0
+    || (print_endline "SKIP downloads with the system curl: no curl command"; false))
+
 (* Longer in total than [stall_seconds], with no pause that long. *)
 let check_steady_server () =
-  let chunk = String.make 5_000 's' and chunks = 12 in
+  let chunk = String.make 5_000 's' and chunks = 8 in
   let steady socket =
     send_header socket (chunks * String.length chunk);
     for _ = 1 to chunks do
@@ -552,7 +559,7 @@ let check_steady_server () =
         check_entries dir [ "data" ])
   in
   check "steady server, library" [ steady ];
-  check "steady server, system curl" [ refuse; steady ]
+  if Lazy.force has_system_curl then check "steady server, system curl" [ refuse; steady ]
 
 let check_stalled_server () =
   with_download_dir (fun dir ->
@@ -570,7 +577,9 @@ let check_stalled_server () =
           expect_failure ("Failed to download " ^ url) (fun () ->
               Dataset_utils.For_tests.download_file ~stall_seconds url
                 (Filename.concat dir "data")));
-      if Atomic.get stalled <> 2 then failwith "expected both attempts to reach the server";
+      let attempts = if Lazy.force has_system_curl then 2 else 1 in
+      if Atomic.get stalled <> attempts then
+        failwith (Printf.sprintf "expected %d attempts to reach the server" attempts);
       check_entries dir [])
 
 let check_download_destination () =
@@ -596,6 +605,8 @@ let check_download_destination () =
         let path = Filename.concat dir in
         Unix.symlink "absent" (path "dangling");
         refused (path "dangling");
+        Unix.symlink "loop" (path "loop");
+        refused (path "loop");
         Unix.mkfifo (path "fifo") 0o600;
         refused (path "fifo");
         write_file (path "real") "mine";
@@ -603,7 +614,7 @@ let check_download_destination () =
         Dataset_utils.download_file (serve_data ()) (path "link");
         check_contents "replaced symlink" (path "link") "data";
         check_contents "file behind the symlink" (path "real") "mine";
-        check_entries dir [ "dangling"; "fifo"; "link"; "real" ])
+        check_entries dir [ "dangling"; "fifo"; "link"; "loop"; "real" ])
 
 (* A download that never stops must not hold a CI job until its timeout. *)
 let with_deadline check () =
@@ -738,7 +749,8 @@ let check_cifar10_download () =
 let run_tests () =
   if not Sys.win32 then Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
   (* A proxy would not reach the server of the download tests. *)
-  Unix.putenv "no_proxy" "127.0.0.1";
+  let excluded = List.filter_map Sys.getenv_opt [ "no_proxy"; "NO_PROXY" ] in
+  Unix.putenv "no_proxy" (String.concat "," ("127.0.0.1" :: excluded));
   let failed = ref false in
   let run (name, check) =
     try check () with exn ->

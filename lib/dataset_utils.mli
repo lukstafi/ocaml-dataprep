@@ -43,7 +43,7 @@ val download_file : string -> string -> unit
     - A regular file, or a symlink to one: the complete download replaces the file, or the symlink
       and not the file behind it. On Windows this fails, and changes nothing, while another process
       has the file open.
-    - Anything else, such as a directory, a dangling symlink, a FIFO or a device: it is refused and
+    - Anything else, such as a directory, a symlink that does not resolve, a FIFO or a device: it is refused and
       left as it is, also when it appears during the download.
 
     @raise Failure

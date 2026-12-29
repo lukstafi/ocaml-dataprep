@@ -91,15 +91,15 @@ let configure_ca h =
   | Some p, _ | None, Some p -> h#set_cainfo p
   | None, None -> ()
 
-(* [lstat] first, so that a dangling symlink is refused instead of being replaced. *)
+(* [lstat] first, so that a symlink that does not resolve is refused instead of being replaced. *)
 let regular_file_exists ~role path =
-  let kind stat =
-    try Some (stat path).Unix.st_kind with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+  let links_to_regular () =
+    try (Unix.stat path).Unix.st_kind = Unix.S_REG with Unix.Unix_error _ -> false
   in
-  match kind Unix.lstat with
-  | None -> false
-  | Some Unix.S_REG -> true
-  | Some Unix.S_LNK when kind Unix.stat = Some Unix.S_REG -> true
+  match (Unix.lstat path).Unix.st_kind with
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+  | Unix.S_REG -> true
+  | Unix.S_LNK when links_to_regular () -> true
   | _ -> failwith (Printf.sprintf "%s %s is not a regular file" role path)
 
 (* A transfer slower than this on average for [stall_seconds] has stalled. There is no limit on the
