@@ -6,6 +6,14 @@
   batches are complete, so an interrupted extraction no longer stops later calls. An incomplete
   `cifar-10-batches-bin` directory left by version 0.1.0 is refused; the message says to delete it.
 - Add `Dataset_utils.ensure_extracted_dir`, which does this for an archive that holds one directory.
+- Each download writes to a temporary file of its own, so two processes that download the same file
+  no longer damage it. The one that finishes second keeps the file of the first.
+- `download_file` and `download_file_with_headers` keep an existing file instead of replacing it.
+  Delete it first to download it again.
+- The system `curl` fallback ignores the user's `.curlrc`. Proxy environment variables still work.
+- Downloads stop when they stall (less than 1000 bytes per second for 60 seconds) instead of after
+  5 minutes in total, so a large file from a slow server now arrives.
+- Downloads refuse dangling symlinks and destinations that resolve to non-regular files.
 - Gzip decompression refuses dangling symlinks and destinations that resolve to non-regular files.
 - Add `Mnist.For_tests` and `Cifar10.For_tests` entry points for parsing local fixtures.
 - Bound the noise added to each `Half_moons` coordinate by `noise_range`. With positive noise,

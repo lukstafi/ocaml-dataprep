@@ -395,6 +395,281 @@ let check_extraction_kinds () =
         extract_cifar ~check:accept cache_dir;
         if Unix.readlink target <> "." then failwith "a linked cache was replaced"))
 
+(* Downloads, from a server in this process on the loopback interface. *)
+
+let with_download_dir f =
+  let dir = Filename.temp_dir "dataprep-" "" in
+  Fun.protect ~finally:(fun () -> remove_tree dir) (fun () -> f dir)
+
+let send socket s =
+  let rec loop pos =
+    if pos < String.length s then
+      loop (pos + Unix.write_substring socket s pos (String.length s - pos))
+  in
+  loop 0
+
+(* Answers one connection with each of [handlers], in this order, and returns the URL. The sockets
+   are close-on-exec: a child that inherits one would keep the connection of another open. *)
+let serve handlers =
+  let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 5;
+  let port =
+    match Unix.getsockname listener with Unix.ADDR_INET (_, port) -> port | _ -> assert false
+  in
+  let answer (handler, socket) =
+    let request = Bytes.create 4096 in
+    (* A client that was killed resets its connection. *)
+    (try
+       if Unix.read socket request 0 (Bytes.length request) > 0 then handler socket;
+       Unix.shutdown socket Unix.SHUTDOWN_SEND;
+       (* On Windows, closing with a request partly unread could discard what was sent. *)
+       while Unix.read socket request 0 (Bytes.length request) > 0 do () done
+     with Unix.Unix_error _ -> ());
+    Unix.close socket
+  in
+  let accept_all () =
+    List.iter
+      (fun handler ->
+        let socket, _ = Unix.accept ~cloexec:true listener in
+        ignore (Thread.create answer (handler, socket)))
+      handlers;
+    Unix.close listener
+  in
+  ignore (Thread.create accept_all ());
+  Printf.sprintf "http://127.0.0.1:%d/data" port
+
+let send_header socket length =
+  send socket
+    (Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" length)
+
+let refuse socket =
+  send socket
+    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+(* Sends the first half of [contents], reports it, and waits before the second half. *)
+type paused = { half_sent : Semaphore.Binary.t; resume : Semaphore.Binary.t; contents : string }
+
+let paused fill =
+  { half_sent = Semaphore.Binary.make false; resume = Semaphore.Binary.make false;
+    contents = String.make 400_000 fill }
+
+let send_paused { half_sent; resume; contents } socket =
+  let half = String.length contents / 2 in
+  send_header socket (String.length contents);
+  send socket (String.sub contents 0 half);
+  Semaphore.Binary.release half_sent;
+  Semaphore.Binary.acquire resume;
+  send socket (String.sub contents half (String.length contents - half))
+
+let download_argument = "--download"
+
+let start_download ?(stdout = Unix.stdout) url dest_path =
+  Unix.create_process Sys.executable_name
+    [| Sys.executable_name; download_argument; url; dest_path |]
+    Unix.stdin stdout Unix.stderr
+
+let check_contents what path expected =
+  if read_file path <> expected then failwith (what ^ ": wrong contents of the downloaded file")
+
+let expect_success what pid =
+  if snd (Unix.waitpid [] pid) <> Unix.WEXITED 0 then failwith (what ^ ": the download failed")
+
+(* Two processes are in the middle of the same download. The contents differ, so that a byte in the
+   wrong file shows. *)
+let with_two_downloads f =
+  with_download_dir (fun dir ->
+      let dest_path = Filename.concat dir "data" in
+      let first = paused 'a' and second = paused 'b' in
+      let url = serve [ send_paused first; send_paused second ] in
+      let start { half_sent; _ } =
+        let pid = start_download url dest_path in
+        Semaphore.Binary.acquire half_sent;
+        pid
+      in
+      let first_pid = start first in
+      let second_pid = start second in
+      f dir dest_path (first, first_pid) (second, second_pid))
+
+let resume { resume; _ } = Semaphore.Binary.release resume
+
+let check_two_finish () =
+  with_two_downloads (fun dir dest_path (first, first_pid) (second, second_pid) ->
+      resume first;
+      expect_success "first of two" first_pid;
+      check_contents "first of two" dest_path first.contents;
+      (* On Windows, a file that is open cannot be replaced. *)
+      In_channel.with_open_bin dest_path (fun _ ->
+          resume second;
+          expect_success "second of two" second_pid);
+      check_contents "second of two" dest_path first.contents;
+      check_entries dir [ "data" ])
+
+let check_one_killed () =
+  let kill pid =
+    Unix.kill pid Sys.sigkill;
+    ignore (Unix.waitpid [] pid)
+  in
+  let check_survivor dir dest_path contents =
+    check_contents "survivor" dest_path contents;
+    (* A later load finds the complete file and does not need the server. *)
+    Dataset_utils.ensure_file "file:///absent" dest_path;
+    match List.filter (( <> ) "data") (sorted_entries dir) with
+    | [ part ] when Filename.check_suffix part ".part" -> ()
+    | _ -> failwith "expected only the temporary file of the killed process beside the download"
+  in
+  with_two_downloads (fun dir dest_path (first, first_pid) (second, second_pid) ->
+      resume first;
+      expect_success "finished before the kill" first_pid;
+      kill second_pid;
+      resume second;
+      check_survivor dir dest_path first.contents);
+  with_two_downloads (fun dir dest_path (first, first_pid) (second, second_pid) ->
+      kill first_pid;
+      resume first;
+      if Sys.file_exists dest_path then failwith "a killed download was published";
+      resume second;
+      expect_success "finished after the kill" second_pid;
+      check_survivor dir dest_path second.contents)
+
+let stall_seconds = 2
+
+(* The curl package does not promise the command. Windows has it as a part of the system. *)
+let has_system_curl =
+  lazy
+    (Sys.win32
+    || Unix.system "command -v curl >/dev/null" = Unix.WEXITED 0
+    || (print_endline "SKIP downloads with the system curl: no curl command"; false))
+
+(* Longer in total than [stall_seconds], with no pause that long. *)
+let check_steady_server () =
+  let chunk = String.make 5_000 's' and chunks = 8 in
+  let steady socket =
+    send_header socket (chunks * String.length chunk);
+    for _ = 1 to chunks do
+      Thread.delay 0.5;
+      send socket chunk
+    done
+  in
+  let check what handlers =
+    with_download_dir (fun dir ->
+        let dest_path = Filename.concat dir "data" in
+        Dataset_utils.For_tests.download_file ~stall_seconds (serve handlers) dest_path;
+        check_contents what dest_path (String.concat "" (List.init chunks (fun _ -> chunk)));
+        check_entries dir [ "data" ])
+  in
+  check "steady server, library" [ steady ];
+  if Lazy.force has_system_curl then
+    with_download_dir (fun curl_home ->
+        (* Settings of the user that would end the transfer, or write it to another file. *)
+        write_file (Filename.concat curl_home ".curlrc") "max-time = 1\nno-clobber\n";
+        let previous = Option.value (Sys.getenv_opt "CURL_HOME") ~default:"" in
+        Unix.putenv "CURL_HOME" curl_home;
+        Fun.protect ~finally:(fun () -> Unix.putenv "CURL_HOME" previous) (fun () ->
+            check "steady server, system curl" [ refuse; steady ]))
+
+let check_stalled_server () =
+  with_download_dir (fun dir ->
+      let finished = Semaphore.Binary.make false in
+      let stalled = Atomic.make 0 in
+      let stall socket =
+        send_header socket 1_000_000;
+        send socket "start";
+        Atomic.incr stalled;
+        Semaphore.Binary.acquire finished;
+        Semaphore.Binary.release finished
+      in
+      let url = serve [ stall; stall ] in
+      Fun.protect ~finally:(fun () -> Semaphore.Binary.release finished) (fun () ->
+          expect_failure ("Failed to download " ^ url) (fun () ->
+              Dataset_utils.For_tests.download_file ~stall_seconds url
+                (Filename.concat dir "data")));
+      let attempts = if Lazy.force has_system_curl then 2 else 1 in
+      if Atomic.get stalled <> attempts then
+        failwith (Printf.sprintf "expected %d attempts to reach the server" attempts);
+      check_entries dir [])
+
+let check_download_destination () =
+  let absent = "file:///absent" in
+  let refused dest_path =
+    expect_failure (Printf.sprintf "Download target %s is not a regular file" dest_path)
+      (fun () -> Dataset_utils.download_file absent dest_path)
+  in
+  with_download_dir (fun dir ->
+      let dest_path = Filename.concat dir "data" in
+      (* The name that version 0.1.0 used for its partial file. *)
+      write_file (dest_path ^ ".part") "mine";
+      Dataset_utils.download_file
+        (serve [ (fun socket -> send_header socket 4; send socket "data") ]) dest_path;
+      check_contents "new file" dest_path "data";
+      check_contents "file with the old partial name" (dest_path ^ ".part") "mine";
+      (* Another process may finish after [ensure_file] misses the file and before it calls this. *)
+      Dataset_utils.download_file absent dest_path;
+      check_contents "existing file" dest_path "data";
+      check_entries dir [ "data"; "data.part" ]);
+  with_download_dir (fun dir ->
+      refused dir;
+      check_entries dir []);
+  if not Sys.win32 then
+    with_download_dir (fun dir ->
+        let path = Filename.concat dir in
+        Unix.symlink "absent" (path "dangling");
+        refused (path "dangling");
+        Unix.symlink "loop" (path "loop");
+        refused (path "loop");
+        Unix.mkfifo (path "fifo") 0o600;
+        refused (path "fifo");
+        write_file (path "real") "mine";
+        Unix.symlink "real" (path "link");
+        Dataset_utils.download_file absent (path "link");
+        if Unix.readlink (path "link") <> "real" then failwith "a symlink to a file was replaced";
+        check_contents "file behind the symlink" (path "real") "mine";
+        check_entries dir [ "dangling"; "fifo"; "link"; "loop"; "real" ])
+
+(* The standard output of the download is a full pipe, so that it waits between the rename and the
+   end of the call, while its temporary name goes to another writer. *)
+let check_reused_part_name () =
+  if not Sys.win32 then
+    with_download_dir (fun dir ->
+        let dest_path = Filename.concat dir "data" in
+        let download = paused 'a' in
+        let output, input = Unix.pipe ~cloexec:true () in
+        let pid = start_download ~stdout:input (serve [ send_paused download ]) dest_path in
+        Semaphore.Binary.acquire download.half_sent;
+        let part_path =
+          match sorted_entries dir with
+          | [ name ] -> Filename.concat dir name
+          | _ -> failwith "expected one temporary file"
+        in
+        Unix.set_nonblock input;
+        (try
+           while true do ignore (Unix.write_substring input "x" 0 1) done
+         with Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) -> ());
+        (* The flag is shared with the child, whose writes must wait. *)
+        Unix.clear_nonblock input;
+        Unix.close input;
+        resume download;
+        while not (Sys.file_exists dest_path) do Thread.delay 0.01 done;
+        write_file part_path "other";
+        let buffer = Bytes.create 4096 in
+        while Unix.read output buffer 0 (Bytes.length buffer) > 0 do () done;
+        Unix.close output;
+        expect_success "reused temporary name" pid;
+        check_contents "reused temporary name" dest_path download.contents;
+        check_contents "temporary file of another writer" part_path "other")
+
+(* A download that never stops must not hold a CI job until its timeout. *)
+let with_deadline check () =
+  let finished = Atomic.make false in
+  let watch () =
+    Thread.delay 120.;
+    if not (Atomic.get finished) then (
+      prerr_endline "\nFAIL downloads: no end after 120 seconds";
+      Unix._exit 1)
+  in
+  ignore (Thread.create watch ());
+  Fun.protect ~finally:(fun () -> Atomic.set finished true) check
+
 type 'kind generated = (float, 'kind, c_layout) Genarray.t * (float, 'kind, c_layout) Genarray.t
 
 let check_half_moons () =
@@ -513,7 +788,11 @@ let check_cifar10_download () =
   check_cifar10_classes "training" 5_000 train;
   check_cifar10_classes "test" 1_000 test
 
-let () =
+let run_tests () =
+  if not Sys.win32 then Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
+  (* A proxy would not reach the server of the download tests. *)
+  let excluded = List.filter_map Sys.getenv_opt [ "no_proxy"; "NO_PROXY" ] in
+  Unix.putenv "no_proxy" (String.concat "," ("127.0.0.1" :: excluded));
   let failed = ref false in
   let run (name, check) =
     try check () with exn ->
@@ -530,6 +809,12 @@ let () =
       "interrupted CIFAR extraction", check_cifar_interrupted;
       "existing CIFAR cache", check_cifar_existing_cache; "extraction race", check_extraction_race;
       "extraction kinds", check_extraction_kinds;
+      "two downloads", with_deadline check_two_finish;
+      "one of two downloads killed", with_deadline check_one_killed;
+      "slow but steady server", with_deadline check_steady_server;
+      "stalled server", with_deadline check_stalled_server;
+      "download destination", with_deadline check_download_destination;
+      "reused temporary name", with_deadline check_reused_part_name;
       "Half_moons", check_half_moons;
       "Circles", check_circles; "unseeded generators", check_unseeded;
       "generators in two domains", check_two_domains; "Names", check_names ];
@@ -539,3 +824,9 @@ let () =
         run (name, fun () -> check (); Printf.printf "PASS %s\n%!" name))
       [ "Mnist.load", check_mnist_download; "Cifar10.load", check_cifar10_download ];
   if !failed then exit 1
+
+let () =
+  match Sys.argv with
+  | [| _; argument; url; dest_path |] when argument = download_argument ->
+      Dataset_utils.download_file url dest_path
+  | _ -> run_tests ()

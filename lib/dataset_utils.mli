@@ -23,12 +23,31 @@ val mkdir_p : string -> unit
 val download_file : string -> string -> unit
 (** [download_file url dest_path] downloads [url] to [dest_path], creating its parent directories.
 
-    The data is written to [dest_path ^ ".part"] and renamed once complete, so an interrupted
-    download never leaves a partial [dest_path]. The [CURL_CA_BUNDLE] and [SSL_CERT_FILE]
-    environment variables are honored when they name an existing certificate bundle, and if libcurl
-    fails the system [curl] command is tried.
+    Each call writes to a temporary file of its own beside [dest_path] and renames it once complete,
+    so neither an interrupted nor a concurrent download leaves a partial [dest_path]. A process
+    killed during the download may leave its temporary file [dataprep-*.part], which later calls
+    ignore.
 
-    @raise Failure if both attempts fail. *)
+    The [CURL_CA_BUNDLE] and [SSL_CERT_FILE] environment variables are honored when they name an
+    existing certificate bundle, and if libcurl fails the system [curl] command starts again from
+    the beginning, without the user's [.curlrc]. Either attempt stops when it receives less than 1000
+    bytes per second on average for 60 seconds. This is far below any usable connection and outlasts
+    a short interruption, so a slow but steady server is not cut off: there is no limit on the total
+    time. A connection that does not open is given up after curl's default of 5 minutes.
+
+    An existing file is never replaced. What has the name [dest_path], when the call starts or when
+    the download is complete, decides:
+    - Nothing: the complete download takes the name.
+    - A regular file, or a symlink to one: it is kept, and the call succeeds without a download or
+      discards its own. Of two processes that download the same file, the second uses the file of the
+      first. To download a file again, delete it before the call.
+    - Anything else, such as a directory, a symlink that does not resolve, a FIFO or a device: it is
+      refused and left as it is.
+
+    The last look is just before the rename; a file that appears between the two may be replaced.
+
+    @raise Failure
+      if both attempts fail, [dest_path] is refused, or the download cannot be renamed to it. *)
 
 val download_file_with_headers : ?headers:string list -> string -> string -> unit
 (** Like {!download_file}, sending the additional HTTP [headers], for instance
@@ -105,3 +124,8 @@ val parse_int_cell : context:(unit -> string) -> string -> int
 
     @param context called on failure only, to describe where [s] came from.
     @raise Failure if [s] is not an integer, with a message that includes [context ()]. *)
+
+module For_tests : sig
+  val download_file : stall_seconds:int -> string -> string -> unit
+end
+(** {!download_file} with another time to wait for a stalled transfer. *)

@@ -11,7 +11,7 @@
 (test
  (name test_datasets)
  (modules test_datasets)
- (libraries dataprep unix)
+ (libraries dataprep unix threads.posix)
  (deps
   (package dataprep)
   (env_var RUN_INTEGRATION_TESTS)
