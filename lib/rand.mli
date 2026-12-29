@@ -46,7 +46,3 @@ module Random_for_tests : sig
       state is set to where [f] left its own, so later draws from the shared state continue the
       sequence of [seed]. [with_seed None f] applies [f] to the shared state. *)
 end
-
-module Random_for_dummy_tests : Random
-(** A counter in place of a generator. Seeds in [-1] through [9998] start a cycle of raw draws
-    from [1] through [9999], wrapping at [10000]. *)
