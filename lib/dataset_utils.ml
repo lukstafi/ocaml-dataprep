@@ -102,6 +102,27 @@ let regular_file_exists ~role path =
   | Unix.S_LNK when links_to_regular () -> true
   | _ -> failwith (Printf.sprintf "%s %s is not a regular file" role path)
 
+(* Calls [f ~publish part_path oc] on a new temporary sibling of [path], which [publish] renames to
+   [path]. Each writer needs a file of its own so concurrent calls cannot publish each other's
+   partial output, and a killed process leaves nothing that a later call takes for complete. [oc]
+   must be closed before [publish], for Windows. *)
+let with_part_file path f =
+  let part_path, oc =
+    Filename.open_temp_file ~temp_dir:(Filename.dirname path) ~mode:[ Open_binary ] ~perms:0o666
+      "dataprep-" ".part"
+  in
+  let published = ref false in
+  let publish () =
+    Sys.rename part_path path;
+    published := true
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      close_out_noerr oc;
+      (* Once renamed, the temporary name may belong to another writer. *)
+      if not !published then try Sys.remove part_path with Sys_error _ -> ())
+    (fun () -> f ~publish part_path oc)
+
 (* A transfer slower than this on average for [stall_seconds] has stalled. There is no limit on the
    total time: it would be a minimal speed that grows with the size of the file. *)
 let stall_bytes_per_second = 1000
@@ -130,9 +151,11 @@ let system_curl_download ~stall_seconds ~headers url part_path =
     [ "--speed-limit"; string_of_int stall_bytes_per_second;
       "--speed-time"; string_of_int stall_seconds ]
   in
+  (* [-q], which must come first, keeps out the configuration file of the user: it could limit the
+     total time, or have the output written to another file. *)
   let cmd =
     Filename.quote_command curl_exe
-      ([ "-fL" ] @ stall_args @ [ "-o"; part_path ] @ revoke_args @ hdr_args @ [ url ])
+      ([ "-q"; "-fL" ] @ stall_args @ [ "-o"; part_path ] @ revoke_args @ hdr_args @ [ url ])
   in
   match Unix.system cmd with
   | Unix.WEXITED 0 -> Ok ()
@@ -145,15 +168,7 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
   mkdir_p dest_dir;
   Printf.printf "Attempting to download %s to %s\n%!" (Filename.basename url) dest_path;
   let target_exists () = regular_file_exists ~role:"Download target" dest_path in
-  let replace = target_exists () in
-  (* Each writer needs its own sibling file so concurrent calls cannot publish each other's partial
-     output. It is renamed only when complete: a killed process must not leave a partial file that a
-     later [ensure_file] mistakes for a completed download. *)
-  let part_path, oc =
-    Filename.open_temp_file ~temp_dir:dest_dir ~mode:[ Open_binary ] ~perms:0o666 "dataprep-"
-      ".part"
-  in
-  let bindings_attempt () =
+  let bindings_attempt oc =
     let h = new Curl.handle in
     h#set_url url;
     (* Follow redirects *)
@@ -182,33 +197,30 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
     h#cleanup;
     result
   in
-  Fun.protect
-    ~finally:(fun () ->
-      close_out_noerr oc;
-      try Sys.remove part_path with Sys_error _ -> ())
-    (fun () ->
-      let result =
-        match bindings_attempt () with
-        | Ok () -> Ok ()
-        | Error msg -> (
-            Printf.printf "Bindings download failed (%s); retrying with the system curl.\n%!" msg;
-            match system_curl_download ~stall_seconds ~headers url part_path with
-            | Ok () -> Ok ()
-            | Error msg2 -> Error (msg ^ "; " ^ msg2))
-      in
-      (match result with
-      | Ok () -> ()
-      | Error msg -> failwith (Printf.sprintf "Failed to download %s: %s" url msg));
-      (* A file that was not there at the start is another process' download, or the user's. *)
-      let taken () = target_exists () && not replace in
-      let keep_other () = Printf.printf "Another process created %s; keeping it.\n%!" dest_path in
-      if taken () then keep_other ()
-      else
-        match Sys.rename part_path dest_path with
-        | () -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
-        | exception Sys_error _ when taken () -> keep_other ()
-        | exception Sys_error msg ->
-            failwith (Printf.sprintf "Cannot move the download to %s: %s" dest_path msg))
+  let keep_existing () = Printf.printf "%s already exists; keeping it.\n%!" dest_path in
+  (* Looked for here too: another process may have finished since the caller missed the file. *)
+  if target_exists () then keep_existing ()
+  else
+    with_part_file dest_path (fun ~publish part_path oc ->
+        let result =
+          match bindings_attempt oc with
+          | Ok () -> Ok ()
+          | Error msg -> (
+              Printf.printf "Bindings download failed (%s); retrying with the system curl.\n%!" msg;
+              match system_curl_download ~stall_seconds ~headers url part_path with
+              | Ok () -> Ok ()
+              | Error msg2 -> Error (msg ^ "; " ^ msg2))
+        in
+        (match result with
+        | Ok () -> ()
+        | Error msg -> failwith (Printf.sprintf "Failed to download %s: %s" url msg));
+        if target_exists () then keep_existing ()
+        else
+          match publish () with
+          | () -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
+          | exception Sys_error _ when target_exists () -> keep_existing ()
+          | exception Sys_error msg ->
+              failwith (Printf.sprintf "Cannot move the download to %s: %s" dest_path msg))
 
 let download_file url dest_path = download_impl ~headers:[] url dest_path
 let download_file_with_headers ?(headers = []) url dest_path = download_impl ~headers url dest_path
@@ -342,17 +354,7 @@ let ensure_decompressed_gz ~gz_path ~target_path =
   else if Sys.file_exists gz_path then (
     Printf.printf "Decompressing %s ...\n%!" gz_path;
     try
-      (* Each writer needs its own sibling file so concurrent calls cannot publish each
-         other's partial output. Close it before renaming, including on Windows. *)
-      let part_path, oc =
-        Filename.open_temp_file ~temp_dir:(Filename.dirname target_path) ~mode:[ Open_binary ]
-          ~perms:0o666 "dataprep-" ".part"
-      in
-      Fun.protect
-        ~finally:(fun () ->
-          close_out_noerr oc;
-          try Sys.remove part_path with Sys_error _ -> ())
-        (fun () ->
+      with_part_file target_path (fun ~publish _ oc ->
           let ic = Gzip.open_in gz_path in
           Fun.protect ~finally:(fun () -> Gzip.close_in ic) (fun () ->
               let buf = Bytes.create 4096 in
@@ -364,7 +366,7 @@ let ensure_decompressed_gz ~gz_path ~target_path =
               in
               loop ());
           close_out oc;
-          if not (target_exists ()) then Sys.rename part_path target_path);
+          if not (target_exists ()) then publish ());
       Printf.printf "Decompressed to %s.\n%!" target_path;
       true
     with Gzip.Error msg -> failwith (Printf.sprintf "Gzip error for %s: %s" gz_path msg))

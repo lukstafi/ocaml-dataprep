@@ -30,21 +30,21 @@ val download_file : string -> string -> unit
 
     The [CURL_CA_BUNDLE] and [SSL_CERT_FILE] environment variables are honored when they name an
     existing certificate bundle, and if libcurl fails the system [curl] command starts again from
-    the beginning. Either attempt stops when it receives less than 1000 bytes per second on average
-    for 60 seconds. This is far below any usable connection and outlasts a short interruption, so a
-    slow but steady server is not cut off: there is no limit on the total time. A connection that
-    does not open is given up after curl's default of 5 minutes.
+    the beginning, without the user's [.curlrc]. Either attempt stops when it receives less than 1000
+    bytes per second on average for 60 seconds. This is far below any usable connection and outlasts
+    a short interruption, so a slow but steady server is not cut off: there is no limit on the total
+    time. A connection that does not open is given up after curl's default of 5 minutes.
 
-    What has the name [dest_path] when the call starts decides what happens to it:
-    - Nothing: the download takes the name. If a regular file, or a symlink to one, has appeared
-      there by the end, it is kept, the download is discarded and the call succeeds: of two processes
-      that download the same file, the second uses the file of the first. The look is just before the
-      rename; a file that appears between the two may be replaced.
-    - A regular file, or a symlink to one: the complete download replaces the file, or the symlink
-      and not the file behind it. On Windows this fails, and changes nothing, while another process
-      has the file open.
-    - Anything else, such as a directory, a symlink that does not resolve, a FIFO or a device: it is refused and
-      left as it is, also when it appears during the download.
+    An existing file is never replaced. What has the name [dest_path], when the call starts or when
+    the download is complete, decides:
+    - Nothing: the complete download takes the name.
+    - A regular file, or a symlink to one: it is kept, and the call succeeds without a download or
+      discards its own. Of two processes that download the same file, the second uses the file of the
+      first. To download a file again, delete it before the call.
+    - Anything else, such as a directory, a symlink that does not resolve, a FIFO or a device: it is
+      refused and left as it is.
+
+    The last look is just before the rename; a file that appears between the two may be replaced.
 
     @raise Failure
       if both attempts fail, [dest_path] is refused, or the download cannot be renamed to it. *)

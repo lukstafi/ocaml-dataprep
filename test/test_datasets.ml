@@ -464,10 +464,10 @@ let send_paused { half_sent; resume; contents } socket =
 
 let download_argument = "--download"
 
-let start_download url dest_path =
+let start_download ?(stdout = Unix.stdout) url dest_path =
   Unix.create_process Sys.executable_name
     [| Sys.executable_name; download_argument; url; dest_path |]
-    Unix.stdin Unix.stdout Unix.stderr
+    Unix.stdin stdout Unix.stderr
 
 let check_contents what path expected =
   if read_file path <> expected then failwith (what ^ ": wrong contents of the downloaded file")
@@ -559,7 +559,14 @@ let check_steady_server () =
         check_entries dir [ "data" ])
   in
   check "steady server, library" [ steady ];
-  if Lazy.force has_system_curl then check "steady server, system curl" [ refuse; steady ]
+  if Lazy.force has_system_curl then
+    with_download_dir (fun curl_home ->
+        (* Settings of the user that would end the transfer, or write it to another file. *)
+        write_file (Filename.concat curl_home ".curlrc") "max-time = 1\nno-clobber\n";
+        let previous = Option.value (Sys.getenv_opt "CURL_HOME") ~default:"" in
+        Unix.putenv "CURL_HOME" curl_home;
+        Fun.protect ~finally:(fun () -> Unix.putenv "CURL_HOME" previous) (fun () ->
+            check "steady server, system curl" [ refuse; steady ]))
 
 let check_stalled_server () =
   with_download_dir (fun dir ->
@@ -583,20 +590,23 @@ let check_stalled_server () =
       check_entries dir [])
 
 let check_download_destination () =
-  let serve_data () = serve [ (fun socket -> send_header socket 4; send socket "data") ] in
+  let absent = "file:///absent" in
   let refused dest_path =
     expect_failure (Printf.sprintf "Download target %s is not a regular file" dest_path)
-      (fun () -> Dataset_utils.download_file "file:///absent" dest_path)
+      (fun () -> Dataset_utils.download_file absent dest_path)
   in
   with_download_dir (fun dir ->
       let dest_path = Filename.concat dir "data" in
-      write_file dest_path "older";
-      Dataset_utils.download_file (serve_data ()) dest_path;
-      check_contents "existing file" dest_path "data";
       (* The name that version 0.1.0 used for its partial file. *)
       write_file (dest_path ^ ".part") "mine";
-      Dataset_utils.download_file (serve_data ()) dest_path;
-      check_contents "file with the old partial name" (dest_path ^ ".part") "mine");
+      Dataset_utils.download_file
+        (serve [ (fun socket -> send_header socket 4; send socket "data") ]) dest_path;
+      check_contents "new file" dest_path "data";
+      check_contents "file with the old partial name" (dest_path ^ ".part") "mine";
+      (* Another process may finish after [ensure_file] misses the file and before it calls this. *)
+      Dataset_utils.download_file absent dest_path;
+      check_contents "existing file" dest_path "data";
+      check_entries dir [ "data"; "data.part" ]);
   with_download_dir (fun dir ->
       refused dir;
       check_entries dir []);
@@ -611,10 +621,42 @@ let check_download_destination () =
         refused (path "fifo");
         write_file (path "real") "mine";
         Unix.symlink "real" (path "link");
-        Dataset_utils.download_file (serve_data ()) (path "link");
-        check_contents "replaced symlink" (path "link") "data";
+        Dataset_utils.download_file absent (path "link");
+        if Unix.readlink (path "link") <> "real" then failwith "a symlink to a file was replaced";
         check_contents "file behind the symlink" (path "real") "mine";
         check_entries dir [ "dangling"; "fifo"; "link"; "loop"; "real" ])
+
+(* The standard output of the download is a full pipe, so that it waits between the rename and the
+   end of the call, while its temporary name goes to another writer. *)
+let check_reused_part_name () =
+  if not Sys.win32 then
+    with_download_dir (fun dir ->
+        let dest_path = Filename.concat dir "data" in
+        let download = paused 'a' in
+        let output, input = Unix.pipe ~cloexec:true () in
+        let pid = start_download ~stdout:input (serve [ send_paused download ]) dest_path in
+        Semaphore.Binary.acquire download.half_sent;
+        let part_path =
+          match sorted_entries dir with
+          | [ name ] -> Filename.concat dir name
+          | _ -> failwith "expected one temporary file"
+        in
+        Unix.set_nonblock input;
+        (try
+           while true do ignore (Unix.write_substring input "x" 0 1) done
+         with Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) -> ());
+        (* The flag is shared with the child, whose writes must wait. *)
+        Unix.clear_nonblock input;
+        Unix.close input;
+        resume download;
+        while not (Sys.file_exists dest_path) do Thread.delay 0.01 done;
+        write_file part_path "other";
+        let buffer = Bytes.create 4096 in
+        while Unix.read output buffer 0 (Bytes.length buffer) > 0 do () done;
+        Unix.close output;
+        expect_success "reused temporary name" pid;
+        check_contents "reused temporary name" dest_path download.contents;
+        check_contents "temporary file of another writer" part_path "other")
 
 (* A download that never stops must not hold a CI job until its timeout. *)
 let with_deadline check () =
@@ -622,7 +664,7 @@ let with_deadline check () =
   let watch () =
     Thread.delay 120.;
     if not (Atomic.get finished) then (
-      prerr_endline "FAIL downloads: no end after 120 seconds";
+      prerr_endline "\nFAIL downloads: no end after 120 seconds";
       Unix._exit 1)
   in
   ignore (Thread.create watch ());
@@ -772,6 +814,7 @@ let run_tests () =
       "slow but steady server", with_deadline check_steady_server;
       "stalled server", with_deadline check_stalled_server;
       "download destination", with_deadline check_download_destination;
+      "reused temporary name", with_deadline check_reused_part_name;
       "Half_moons", check_half_moons;
       "Circles", check_circles; "unseeded generators", check_unseeded;
       "generators in two domains", check_two_domains; "Names", check_names ];
