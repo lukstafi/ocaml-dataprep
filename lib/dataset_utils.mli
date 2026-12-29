@@ -29,11 +29,14 @@ val download_file : string -> string -> unit
     ignore.
 
     The [CURL_CA_BUNDLE] and [SSL_CERT_FILE] environment variables are honored when they name an
-    existing certificate bundle, and if libcurl fails the system [curl] command starts again from
-    the beginning, without the user's [.curlrc]. Either attempt stops when it receives less than 1000
-    bytes per second on average for 60 seconds. This is far below any usable connection and outlasts
-    a short interruption, so a slow but steady server is not cut off: there is no limit on the total
-    time. A connection that does not open is given up after curl's default of 5 minutes.
+    existing certificate bundle; without one, libcurl uses the certificate store of the system on
+    Windows and its own default elsewhere.
+
+    If libcurl fails, the system [curl] command starts again from the beginning, without the user's
+    [.curlrc]. Either attempt stops when it receives less than 1000 bytes per second on average for
+    60 seconds. This is far below any usable connection and outlasts a short interruption, so a slow
+    but steady server is not cut off: there is no limit on the total time. A connection that does
+    not open is given up after curl's default of 5 minutes.
 
     An existing file is never replaced. What has the name [dest_path], when the call starts or when
     the download is complete, decides:
@@ -51,7 +54,8 @@ val download_file : string -> string -> unit
 
 val download_file_with_headers : ?headers:string list -> string -> string -> unit
 (** Like {!download_file}, sending the additional HTTP [headers], for instance
-    [["Authorization: Bearer ..."]]. *)
+    [["Authorization: Bearer ..."]]. They are not printed, not part of an error message, and not on
+    the command line of the system [curl], which other users of the machine may read. *)
 
 val ensure_file : string -> string -> unit
 (** [ensure_file url dest_path] downloads [url] to [dest_path] with {!download_file} unless

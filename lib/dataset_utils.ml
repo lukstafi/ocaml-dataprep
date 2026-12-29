@@ -77,10 +77,11 @@ end
 let get_cache_dir dataset_name = Xdg.cache_base ^ dataset_name ^ Filename.dir_sep
 let mkdir_p dir = try mkdir_p dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
 
-(* The libcurl the bindings link may ship without a default CA bundle (the opam/mingw builds on
-   Windows cannot reach the OS certificate store and fail HTTPS with
-   CURLE_SSL_PEER_CERTIFICATE); honor the conventional environment overrides when they point at
-   an existing bundle. *)
+(* The libcurl the bindings link may ship without a default CA bundle; honor the conventional
+   environment overrides when they point at an existing bundle. The libcurl that opam installs on
+   Windows is one: it uses OpenSSL, configured with [--without-ca-bundle], and trusts no certificate
+   until it is told to read the store of the system. That store would add to a bundle, so it is left
+   out when the user names one. *)
 let configure_ca h =
   let from_env name =
     match Sys.getenv_opt name with
@@ -89,7 +90,7 @@ let configure_ca h =
   in
   match (from_env "CURL_CA_BUNDLE", from_env "SSL_CERT_FILE") with
   | Some p, _ | None, Some p -> h#set_cainfo p
-  | None, None -> ()
+  | None, None -> if Sys.win32 then h#set_ssl_options [ Curl.CURLSSLOPT_NATIVE_CA ]
 
 (* [lstat] first, so that a symlink that does not resolve is refused instead of being replaced. *)
 let regular_file_exists ~role path =
@@ -128,6 +129,47 @@ let with_part_file path f =
 let stall_bytes_per_second = 1000
 let default_stall_seconds = 60
 
+(* Runs [exe] with [input] as its standard input. This process keeps the read end of the pipe open
+   until everything is written, so that an [exe] that ends early causes no SIGPIPE here. *)
+let run_with_input exe args input =
+  let input_read, input_write = Unix.pipe ~cloexec:true () in
+  let oc = Unix.out_channel_of_descr input_write in
+  let pid =
+    Fun.protect
+      ~finally:(fun () ->
+        close_out_noerr oc;
+        Unix.close input_read)
+      (fun () ->
+        let pid =
+          Unix.create_process exe (Array.of_list (exe :: args)) input_read Unix.stdout Unix.stderr
+        in
+        output_string oc input;
+        close_out oc;
+        pid)
+  in
+  let rec wait () =
+    try snd (Unix.waitpid [] pid) with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+  in
+  wait ()
+
+(* The text of a curl configuration file that sets [headers]. Between double quotes, curl reads a
+   backslash as the start of an escape sequence, and a line break would start another option. *)
+let curl_header_config headers =
+  let quote header =
+    let buffer = Buffer.create (String.length header) in
+    String.iter
+      (function
+        | ('"' | '\\') as c ->
+            Buffer.add_char buffer '\\';
+            Buffer.add_char buffer c
+        | '\n' -> Buffer.add_string buffer "\\n"
+        | '\r' -> Buffer.add_string buffer "\\r"
+        | c -> Buffer.add_char buffer c)
+      header;
+    Buffer.contents buffer
+  in
+  String.concat "" (List.map (fun hdr -> Printf.sprintf "header = \"%s\"\n" (quote hdr)) headers)
+
 (* The command-line curl uses the OS certificate store (Schannel on Windows, the system OpenSSL
    configuration elsewhere), so it succeeds where a CA-bundle-less libcurl fails; used as a
    fallback when the bindings' attempt errors. [-f] makes HTTP errors fail the command instead of
@@ -139,10 +181,6 @@ let system_curl_download ~stall_seconds ~headers url part_path =
       if Sys.file_exists sys32 then sys32 else "curl"
     else "curl"
   in
-  let hdr_args = List.concat_map (fun hdr -> [ "-H"; hdr ]) headers in
-  (* [Filename.quote_command] rather than hand-joined [Filename.quote]s: [Unix.system] goes
-     through [cmd /c] on Windows, which strips a leading quote pair from hand-quoted command
-     lines ("volume label syntax is incorrect"). *)
   (* Schannel hard-fails when certificate revocation servers are unreachable
      (CRYPT_E_REVOCATION_OFFLINE); best-effort keeps the chain validation while tolerating an
      offline revocation check, like browsers do. Windows-only flag. *)
@@ -153,11 +191,12 @@ let system_curl_download ~stall_seconds ~headers url part_path =
   in
   (* [-q], which must come first, keeps out the configuration file of the user: it could limit the
      total time, or have the output written to another file. *)
-  let cmd =
-    Filename.quote_command curl_exe
-      ([ "-q"; "-fL" ] @ stall_args @ [ "-o"; part_path ] @ revoke_args @ hdr_args @ [ url ])
+  (* The headers go through the standard input, since other users of the machine may read the
+     command line, and a header may hold a token. *)
+  let args =
+    [ "-q"; "--config"; "-"; "-fL" ] @ stall_args @ [ "-o"; part_path ] @ revoke_args @ [ url ]
   in
-  match Unix.system cmd with
+  match run_with_input curl_exe args (curl_header_config headers) with
   | Unix.WEXITED 0 -> Ok ()
   | _ -> Error "system curl fallback failed"
   | exception exn ->

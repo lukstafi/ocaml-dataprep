@@ -408,9 +408,10 @@ let send socket s =
   in
   loop 0
 
-(* Answers one connection with each of [handlers], in this order, and returns the URL. The sockets
-   are close-on-exec: a child that inherits one would keep the connection of another open. *)
-let serve handlers =
+(* Answers one connection with each of [handlers], in this order, and returns the URL. A handler is
+   given the request, which is short enough to arrive at once, and the socket. The sockets are
+   close-on-exec: a child that inherits one would keep the connection of another open. *)
+let serve_requests handlers =
   let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
   Unix.listen listener 5;
@@ -421,7 +422,8 @@ let serve handlers =
     let request = Bytes.create 4096 in
     (* A client that was killed resets its connection. *)
     (try
-       if Unix.read socket request 0 (Bytes.length request) > 0 then handler socket;
+       let length = Unix.read socket request 0 (Bytes.length request) in
+       if length > 0 then handler (Bytes.sub_string request 0 length) socket;
        Unix.shutdown socket Unix.SHUTDOWN_SEND;
        (* On Windows, closing with a request partly unread could discard what was sent. *)
        while Unix.read socket request 0 (Bytes.length request) > 0 do () done
@@ -438,6 +440,8 @@ let serve handlers =
   in
   ignore (Thread.create accept_all ());
   Printf.sprintf "http://127.0.0.1:%d/data" port
+
+let serve handlers = serve_requests (List.map (fun handler _request -> handler) handlers)
 
 let send_header socket length =
   send socket
@@ -463,11 +467,20 @@ let send_paused { half_sent; resume; contents } socket =
   send socket (String.sub contents half (String.length contents - half))
 
 let download_argument = "--download"
+let header_argument = "--download-with-header"
 
-let start_download ?(stdout = Unix.stdout) url dest_path =
+(* Made up, and in the code so that no command line of the test holds it. It has what the
+   configuration file of curl, a shell or Windows could take for something else. *)
+let made_up_token = "made-up-token"
+
+let made_up_header =
+  "Authorization: Bearer " ^ made_up_token ^ {| "quoted" \back\\slash \n $HOME %PATH% #'end\|}
+
+let start_download ?(argument = download_argument) ?(stdout = Unix.stdout) ?(stderr = Unix.stderr)
+    url dest_path =
   Unix.create_process Sys.executable_name
-    [| Sys.executable_name; download_argument; url; dest_path |]
-    Unix.stdin stdout Unix.stderr
+    [| Sys.executable_name; argument; url; dest_path |]
+    Unix.stdin stdout stderr
 
 let check_contents what path expected =
   if read_file path <> expected then failwith (what ^ ": wrong contents of the downloaded file")
@@ -588,6 +601,76 @@ let check_stalled_server () =
       if Atomic.get stalled <> attempts then
         failwith (Printf.sprintf "expected %d attempts to reach the server" attempts);
       check_entries dir [])
+
+let contains ~sub s =
+  let length = String.length sub in
+  let rec at pos =
+    pos + length <= String.length s && (String.sub s pos length = sub || at (pos + 1))
+  in
+  at 0
+
+(* The command lines of the processes of this machine, as another user could list them. *)
+let command_lines () =
+  let args =
+    if Sys.win32 then
+      [| "powershell.exe"; "-NoProfile"; "-Command";
+         "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }" |]
+    else [| "ps"; "-A"; "-ww"; "-o"; "args=" |]
+  in
+  let ic = Unix.open_process_args_in args.(0) args in
+  let lines = In_channel.input_all ic in
+  if Unix.close_process_in ic <> Unix.WEXITED 0 then failwith "cannot list the processes";
+  String.split_on_char '\n' lines
+
+(* The library's attempt is refused, so that the system curl sends the header. *)
+let check_header_of_system_curl () =
+  if Lazy.force has_system_curl then
+    with_download_dir (fun dir ->
+        let requests = ref [] and listed = ref (Ok []) in
+        let record answer request socket =
+          requests := request :: !requests;
+          answer socket
+        in
+        let answer socket =
+          (listed := try Ok (command_lines ()) with exn -> Error exn);
+          send_header socket 4;
+          send socket "data"
+        in
+        let download name handlers =
+          requests := [];
+          let url = serve_requests (List.map record handlers) in
+          let output_path = Filename.concat dir (name ^ ".log") in
+          let output = Unix.openfile output_path [ O_WRONLY; O_CREAT; O_CLOEXEC ] 0o600 in
+          let pid =
+            Fun.protect ~finally:(fun () -> Unix.close output) (fun () ->
+                start_download ~argument:header_argument ~stdout:output ~stderr:output url
+                  (Filename.concat dir name))
+          in
+          let status = snd (Unix.waitpid [] pid) in
+          if List.length !requests <> 2 then failwith (name ^ ": expected two requests");
+          if not (List.for_all (contains ~sub:("\r\n" ^ made_up_header ^ "\r\n")) !requests) then
+            failwith (name ^ ": the header did not arrive unchanged");
+          let printed = read_file output_path in
+          if not (contains ~sub:"retrying with the system curl" printed) then
+            failwith (name ^ ": the output was not captured");
+          if contains ~sub:made_up_token printed then failwith (name ^ ": the token was printed");
+          (url, printed, status)
+        in
+        let url, _, status = download "data" [ refuse; answer ] in
+        if status <> Unix.WEXITED 0 then failwith "the download with a header failed";
+        check_contents "with a header" (Filename.concat dir "data") "data";
+        let lines = match !listed with Ok lines -> lines | Error exn -> raise exn in
+        (* The other processes are not this test's to judge, nor to print. *)
+        let lines = List.filter (contains ~sub:url) lines in
+        if not (List.exists (contains ~sub:"--speed-limit") lines) then
+          failwith "the system curl is not among the processes";
+        if List.exists (contains ~sub:made_up_token) lines then
+          failwith "the token is on a command line";
+        let url, printed, status = download "refused" [ refuse; refuse ] in
+        if status = Unix.WEXITED 0 then failwith "a refused download succeeded";
+        if not (contains ~sub:("Failed to download " ^ url) printed) then
+          failwith "the error was not captured";
+        check_entries dir [ "data"; "data.log"; "refused.log" ])
 
 let check_download_destination () =
   let absent = "file:///absent" in
@@ -813,6 +896,7 @@ let run_tests () =
       "one of two downloads killed", with_deadline check_one_killed;
       "slow but steady server", with_deadline check_steady_server;
       "stalled server", with_deadline check_stalled_server;
+      "header of the system curl", with_deadline check_header_of_system_curl;
       "download destination", with_deadline check_download_destination;
       "reused temporary name", with_deadline check_reused_part_name;
       "Half_moons", check_half_moons;
@@ -829,4 +913,6 @@ let () =
   match Sys.argv with
   | [| _; argument; url; dest_path |] when argument = download_argument ->
       Dataset_utils.download_file url dest_path
+  | [| _; argument; url; dest_path |] when argument = header_argument ->
+      Dataset_utils.download_file_with_headers ~headers:[ made_up_header ] url dest_path
   | _ -> run_tests ()
