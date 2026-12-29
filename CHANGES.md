@@ -1,4 +1,4 @@
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-29)
 
 - Reject CIFAR-10 batches with the wrong record count. MNIST and Fashion-MNIST publish
   decompressed files only after success and report truncated IDX files by name.
@@ -39,6 +39,10 @@
   Their data for these seeds changes.
 - `Half_moons` and `Circles` calls with a seed give the same data also when other calls run at the
   same time, in other domains or threads.
+
+Known gap: the Gemma 3 tokenizer has never been tested, because its files need a Hugging Face
+token that this repository's CI does not have
+([#32](https://github.com/lukstafi/ocaml-dataprep/issues/32)).
 
 ## 0.1.0 (2026-12-04)
 
