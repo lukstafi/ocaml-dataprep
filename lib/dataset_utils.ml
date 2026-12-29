@@ -180,6 +180,49 @@ let ensure_file url dest_path =
   if not (Sys.file_exists dest_path) then download_file url dest_path
   else Printf.printf "Found file %s.\n%!" dest_path
 
+let extract_archive ~archive_path ~extract_dir =
+  Printf.printf "Extracting %s to %s ...\n%!" archive_path extract_dir;
+  (* Basic support for tar.gz *)
+  if Filename.check_suffix archive_path ".tar.gz" then
+    (* Try different extraction methods based on platform *)
+    let extract_success =
+      if Sys.win32 || Sys.cygwin then (
+        (* On Windows, try to use tar.exe if available (Windows 10+), otherwise fail gracefully *)
+        let command =
+          Printf.sprintf "tar.exe -xzf %s -C %s" (Filename.quote archive_path)
+            (Filename.quote extract_dir)
+        in
+        Printf.printf "Executing: %s\n%!" command;
+        try
+          let exit_code = Unix.system command in
+          if exit_code = Unix.WEXITED 0 then (
+            Printf.printf "Extracted archive successfully using tar.exe.\n%!";
+            true)
+          else (
+            Printf.printf "tar.exe failed, trying alternative methods...\n%!";
+            false)
+        with _ ->
+          Printf.printf "tar.exe not available on this Windows system.\n%!";
+          false)
+      else
+        (* On Unix-like systems, use standard tar command *)
+        let command =
+          Printf.sprintf "tar xzf %s -C %s" (Filename.quote archive_path)
+            (Filename.quote extract_dir)
+        in
+        Printf.printf "Executing: %s\n%!" command;
+        let exit_code = Unix.system command in
+        exit_code = Unix.WEXITED 0
+    in
+    if not extract_success then
+      failwith
+        (Printf.sprintf
+           "Archive extraction failed for %s. If the archive is damaged, delete it and retry. On \
+            Windows, ensure tar.exe is available (Windows 10+) or extract manually."
+           archive_path)
+    else Printf.printf "Archive extracted successfully.\n%!"
+  else failwith (Printf.sprintf "Unsupported archive type for %s (only .tar.gz)" archive_path)
+
 let ensure_extracted_archive ~url ~archive_path ~extract_dir ~check_file =
   let check_file_full_path = Filename.concat extract_dir check_file in
   if not (Sys.file_exists check_file_full_path) then (
@@ -187,52 +230,72 @@ let ensure_extracted_archive ~url ~archive_path ~extract_dir ~check_file =
     ensure_file url archive_path;
 
     mkdir_p extract_dir;
-    Printf.printf "Extracting %s to %s ...\n%!" archive_path extract_dir;
-    (* Basic support for tar.gz *)
-    if Filename.check_suffix archive_path ".tar.gz" then
-      (* Try different extraction methods based on platform *)
-      let extract_success =
-        if Sys.win32 || Sys.cygwin then (
-          (* On Windows, try to use tar.exe if available (Windows 10+), otherwise fail gracefully *)
-          let command =
-            Printf.sprintf "tar.exe -xzf %s -C %s" (Filename.quote archive_path)
-              (Filename.quote extract_dir)
-          in
-          Printf.printf "Executing: %s\n%!" command;
-          try
-            let exit_code = Unix.system command in
-            if exit_code = Unix.WEXITED 0 then (
-              Printf.printf "Extracted archive successfully using tar.exe.\n%!";
-              true)
-            else (
-              Printf.printf "tar.exe failed, trying alternative methods...\n%!";
-              false)
-          with _ ->
-            Printf.printf "tar.exe not available on this Windows system.\n%!";
-            false)
-        else
-          (* On Unix-like systems, use standard tar command *)
-          let command =
-            Printf.sprintf "tar xzf %s -C %s" (Filename.quote archive_path)
-              (Filename.quote extract_dir)
-          in
-          Printf.printf "Executing: %s\n%!" command;
-          let exit_code = Unix.system command in
-          exit_code = Unix.WEXITED 0
-      in
-      if not extract_success then
-        failwith
-          (Printf.sprintf
-             "Archive extraction failed for %s. On Windows, ensure tar.exe is available (Windows \
-              10+) or extract manually."
-             archive_path)
-      else Printf.printf "Archive extracted successfully.\n%!"
-    else failwith (Printf.sprintf "Unsupported archive type for %s (only .tar.gz)" archive_path);
+    extract_archive ~archive_path ~extract_dir;
 
     if not (Sys.file_exists check_file_full_path) then
       failwith
         (Printf.sprintf "Extraction failed, %s not found after extraction." check_file_full_path))
   else Printf.printf "Found extracted file %s.\n%!" check_file_full_path
+
+(* Links are removed, never followed. *)
+let rec remove_tree path =
+  match (Unix.lstat path).Unix.st_kind with
+  | Unix.S_DIR ->
+      Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+      Unix.rmdir path
+  | _ -> Unix.unlink path
+
+let ensure_extracted_dir ~url ~archive_path ~target_dir ~check =
+  let target_exists () =
+    (* [lstat], so that a dangling symlink is refused before the download. *)
+    match Unix.lstat target_dir with
+    | _ -> true
+    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+  in
+  (* [check] judges the contents only, and may accept a file. *)
+  let check_dir stat dir =
+    match (stat dir).Unix.st_kind with
+    | Unix.S_DIR -> check dir
+    | _ -> Error "it is not a directory"
+    | exception Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
+  in
+  if target_exists () then
+    match check_dir Unix.stat target_dir with
+    | Ok () -> Printf.printf "Found extracted directory %s.\n%!" target_dir
+    | Error reason ->
+        failwith
+          (Printf.sprintf "The cached %s is incomplete: %s. Delete it and retry." target_dir reason)
+  else (
+    Printf.printf "Extracted directory %s not found.\n%!" target_dir;
+    ensure_file url archive_path;
+    let parent = Filename.dirname target_dir in
+    mkdir_p parent;
+    (* Each writer needs its own sibling directory so concurrent calls cannot publish each
+       other's partial output. *)
+    let staging_dir = Filename.temp_dir ~temp_dir:parent "dataprep-" ".part" in
+    Fun.protect
+      ~finally:(fun () -> try remove_tree staging_dir with Unix.Unix_error _ | Sys_error _ -> ())
+      (fun () ->
+        extract_archive ~archive_path ~extract_dir:staging_dir;
+        let staged_dir = Filename.concat staging_dir (Filename.basename target_dir) in
+        (match check_dir Unix.lstat staged_dir with
+        | Ok () -> ()
+        | Error reason ->
+            failwith
+              (Printf.sprintf "The archive %s is incomplete: %s. Delete it and retry." archive_path
+                 reason));
+        (* Another process may have taken the name. A directory that has files is safe even from the
+           rename, on any platform; the look before it protects the rest. *)
+        try
+          if target_exists () then raise (Sys_error "the name is taken");
+          Sys.rename staged_dir target_dir
+        with Sys_error msg -> (
+          match check_dir Unix.stat target_dir with
+          | Ok () -> Printf.printf "Another process extracted %s.\n%!" target_dir
+          | Error reason ->
+              failwith
+                (Printf.sprintf "Cannot move the extracted files to %s: %s (%s)" target_dir msg
+                   reason))))
 
 let ensure_decompressed_gz ~gz_path ~target_path =
   let target_kind stat =
