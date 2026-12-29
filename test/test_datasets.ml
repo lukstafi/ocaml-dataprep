@@ -736,7 +736,7 @@ let check_final_errors () =
           if contains ~sub:made_up_header request then Atomic.incr requests;
           answer socket
         in
-        (* More than any libcurl or curl asks for when it is redirected. *)
+        (* More than the library and the system curl ask for when they are redirected. *)
         let url = serve_requests (List.init 100 (fun _ -> handler)) in
         expect_system_curl_runs what 0 (fun () ->
             match

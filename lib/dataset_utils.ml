@@ -232,6 +232,8 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
     h#set_url url;
     (* Follow redirects *)
     h#set_followlocation true;
+    (* The default since libcurl 8.3; there was no limit before. *)
+    h#set_maxredirs 30;
     h#set_lowspeedlimit stall_bytes_per_second;
     h#set_lowspeedtime stall_seconds;
     (* Provide a user agent *)
