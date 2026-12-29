@@ -36,8 +36,8 @@ let ids = Dataprep.Bpe.encode tok "Hello, world!"
 let text = Dataprep.Bpe.decode tok ids
 (* text = "Hello, world!" *)
 
-(* For gated models (Gemma 3, Qwen 3), set HF_TOKEN or pass ~auth_token *)
-let _tok = Dataprep.Bpe.from_pretrained ~auth_token:"hf_..." "google/gemma-3-1b"
+(* For gated models (Gemma 3), set HF_TOKEN or pass ~auth_token *)
+let _tok = Dataprep.Bpe.from_pretrained ~auth_token:"hf_..." "google/gemma-3-1b-pt"
 ```
 
 ## Modules

@@ -124,7 +124,8 @@ val ensure_decompressed_gz : gz_path:string -> target_path:string -> bool
     killed during decompression may leave a temporary file, which later calls ignore.
 
     @return [false] if neither file exists, [true] otherwise.
-    @raise Failure if [gz_path] is not valid gzip data or [target_path] is a dangling symlink or
+    @raise Failure if [gz_path] cannot be read or is not valid gzip data, if the decompressed file
+      cannot be written or renamed to [target_path], or if [target_path] is a dangling symlink or
       resolves to a non-regular file. *)
 
 (** {1 Parsing} *)

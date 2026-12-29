@@ -65,7 +65,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
-      # Optional: with it the gated Gemma 3 / Qwen 3 tests run, without it they report SKIP.
+      # Optional: with it the gated Gemma 3 test runs, without it that test reports SKIP.
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v5

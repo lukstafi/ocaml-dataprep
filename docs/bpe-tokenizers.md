@@ -35,8 +35,8 @@ Parsing this single format covers all four tokenizers, avoiding the need for sep
 
 Vocabulary sources:
 - GPT-2: `openai-community/gpt2`
-- Gemma 3: `google/gemma-3-1b`
-- Qwen 3: `Qwen/Qwen3-0.5B`
+- Gemma 3: `google/gemma-3-1b-pt`
+- Qwen 3: `Qwen/Qwen3-0.6B`
 - SmolLM2: `HuggingFaceTB/SmolLM2-135M`
 
 ### Public interface

@@ -133,6 +133,8 @@ let publish_unless_exists ~target_exists publish =
   | () -> true
   | exception Sys_error _ when target_exists () -> false
 
+let report_kept path = Printf.printf "%s already exists; keeping it.\n%!" path
+
 (* A transfer slower than this on average for [stall_seconds] has stalled. There is no limit on the
    total time: it would be a minimal speed that grows with the size of the file. *)
 let stall_bytes_per_second = 1000
@@ -236,8 +238,8 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
     h#set_maxredirs 30;
     h#set_lowspeedlimit stall_bytes_per_second;
     h#set_lowspeedtime stall_seconds;
-    (* Provide a user agent *)
-    h#set_useragent "ocaml-dataprep/0.1.0";
+    (* No version: nothing here would keep it in step with the package. *)
+    h#set_useragent "ocaml-dataprep";
     configure_ca h;
     if headers <> [] then h#set_httpheader headers;
     let final_exn exn =
@@ -291,9 +293,8 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
     h#cleanup;
     result
   in
-  let keep_existing () = Printf.printf "%s already exists; keeping it.\n%!" dest_path in
   (* Looked for here too: another process may have finished since the caller missed the file. *)
-  if target_exists () then keep_existing ()
+  if target_exists () then report_kept dest_path
   else
     with_part_file dest_path (fun ~publish part_path oc ->
         let result =
@@ -311,7 +312,7 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
         | Error msg -> failwith (Printf.sprintf "Failed to download %s: %s" url msg));
         match publish_unless_exists ~target_exists publish with
         | true -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
-        | false -> keep_existing ()
+        | false -> report_kept dest_path
         | exception Sys_error msg ->
             failwith (Printf.sprintf "Cannot move the download to %s: %s" dest_path msg))
 
@@ -446,7 +447,7 @@ let ensure_decompressed_gz ~gz_path ~target_path =
     true)
   else if Sys.file_exists gz_path then (
     Printf.printf "Decompressing %s ...\n%!" gz_path;
-    try
+    match
       with_part_file target_path (fun ~publish _ oc ->
           let ic = Gzip.open_in gz_path in
           Fun.protect ~finally:(fun () -> Gzip.close_in ic) (fun () ->
@@ -459,10 +460,15 @@ let ensure_decompressed_gz ~gz_path ~target_path =
               in
               loop ());
           close_out oc;
-          ignore (publish_unless_exists ~target_exists publish));
-      Printf.printf "Decompressed to %s.\n%!" target_path;
-      true
-    with Gzip.Error msg -> failwith (Printf.sprintf "Gzip error for %s: %s" gz_path msg))
+          publish_unless_exists ~target_exists publish)
+    with
+    | published ->
+        if published then Printf.printf "Decompressed to %s.\n%!" target_path
+        else report_kept target_path;
+        true
+    | exception Gzip.Error msg -> failwith (Printf.sprintf "Gzip error for %s: %s" gz_path msg)
+    | exception Sys_error msg ->
+        failwith (Printf.sprintf "Cannot decompress %s to %s: %s" gz_path target_path msg))
   else (
     Printf.printf "Compressed file %s not found.\n%!" gz_path;
     false)

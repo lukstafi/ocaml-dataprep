@@ -376,6 +376,32 @@ let test_smollm2_cached () =
    4. Integration Tests — require RUN_INTEGRATION_TESTS=1 (network access)
    -------------------------------------------------------------------------- *)
 
+let check_large_tokenizer ~name ~min_vocab_size tok =
+  Printf.printf "  %s vocab_size = %d\n%!" name (Dataprep.Bpe.vocab_size tok);
+  assert_true ~name:(Printf.sprintf "%s vocab_size > %d" name min_vocab_size)
+    (Dataprep.Bpe.vocab_size tok > min_vocab_size);
+  List.iter (fun s ->
+    let ids = Dataprep.Bpe.encode tok s in
+    let decoded = Dataprep.Bpe.decode tok ids in
+    assert_str_eq ~name:(Printf.sprintf "%s roundtrip %S" name s) ~expected:s ~actual:decoded
+  ) ["Hello, world!"; "caf\xc3\xa9"; "The quick brown fox"; "a"]
+
+(* Without a token, the refusal of the server is the expected answer, and all that can be tested.
+   Any other failure, and any failure with a token, fails the test. *)
+let test_gated_gemma () =
+  let token_set =
+    match Sys.getenv_opt "HF_TOKEN" with
+    | None | Some "" -> false  (* CI sets it to "" when the repository has no such secret. *)
+    | Some _ -> true
+  in
+  Printf.printf "  Downloading Gemma 3 tokenizer...\n%!";
+  match Dataprep.Bpe.from_pretrained "google/gemma-3-1b-pt" with
+  | gemma -> check_large_tokenizer ~name:"gemma3" ~min_vocab_size:200000 gemma
+  | exception Failure msg
+    when (not token_set) && String.ends_with ~suffix:": HTTP Error: 401" msg ->
+    incr tests_skipped;
+    Printf.printf "  SKIP: Gemma 3 is gated and HF_TOKEN is not set: %s\n%!" msg
+
 let test_integration () =
   Printf.printf "\n=== Integration Tests (from_pretrained) ===\n%!";
 
@@ -393,44 +419,16 @@ let test_integration () =
   assert_int_eq ~name:"integration smollm2 vocab_size" ~expected:49152
     ~actual:(Dataprep.Bpe.vocab_size smollm2);
 
+  (* Download + load Qwen 3 *)
+  Printf.printf "  Downloading Qwen 3 tokenizer...\n%!";
+  let qwen = Dataprep.Bpe.from_pretrained "Qwen/Qwen3-0.6B" in
+  check_large_tokenizer ~name:"qwen3" ~min_vocab_size:100000 qwen;
+
+  test_gated_gemma ();
+
   (* The fallback would hide that the library's own downloads fail. *)
   assert_int_eq ~name:"integration downloads that needed the system curl" ~expected:0
-    ~actual:(Dataprep.Dataset_utils.For_tests.system_curl_runs ());
-
-  (* Gated models — Gemma 3, Qwen 3 *)
-  (try
-     Printf.printf "  Downloading Gemma 3 tokenizer...\n%!";
-     let gemma = Dataprep.Bpe.from_pretrained "google/gemma-3-1b" in
-     Printf.printf "  Gemma 3 vocab_size = %d\n%!" (Dataprep.Bpe.vocab_size gemma);
-     assert_true ~name:"gemma3 vocab_size > 200000"
-       (Dataprep.Bpe.vocab_size gemma > 200000);
-     List.iter (fun s ->
-       if String.length s > 0 then begin
-         let ids = Dataprep.Bpe.encode gemma s in
-         let decoded = Dataprep.Bpe.decode gemma ids in
-         assert_str_eq ~name:(Printf.sprintf "gemma3 roundtrip %S" s)
-           ~expected:s ~actual:decoded
-       end
-     ) ["Hello, world!"; "caf\xc3\xa9"; "The quick brown fox"; "a"]
-   with Failure msg ->
-     Printf.printf "  SKIP Gemma 3: %s\n%!" msg);
-
-  (try
-     Printf.printf "  Downloading Qwen 3 tokenizer...\n%!";
-     let qwen = Dataprep.Bpe.from_pretrained "Qwen/Qwen3-0.5B" in
-     Printf.printf "  Qwen 3 vocab_size = %d\n%!" (Dataprep.Bpe.vocab_size qwen);
-     assert_true ~name:"qwen3 vocab_size > 100000"
-       (Dataprep.Bpe.vocab_size qwen > 100000);
-     List.iter (fun s ->
-       if String.length s > 0 then begin
-         let ids = Dataprep.Bpe.encode qwen s in
-         let decoded = Dataprep.Bpe.decode qwen ids in
-         assert_str_eq ~name:(Printf.sprintf "qwen3 roundtrip %S" s)
-           ~expected:s ~actual:decoded
-       end
-     ) ["Hello, world!"; "caf\xc3\xa9"; "The quick brown fox"; "a"]
-   with Failure msg ->
-     Printf.printf "  SKIP Qwen 3: %s\n%!" msg)
+    ~actual:(Dataprep.Dataset_utils.For_tests.system_curl_runs ())
 
 (* --------------------------------------------------------------------------
    Main
