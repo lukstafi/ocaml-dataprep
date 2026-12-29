@@ -585,6 +585,12 @@ let split_merge_string s =
     (String.sub s 0 idx, String.sub s (idx + 1) (String.length s - idx - 1))
   | None -> failwith (Printf.sprintf "Invalid merge string (no space): %s" s)
 
+(* Files written by newer versions of the Hugging Face library have pairs, so that a token may
+   contain a space. *)
+let parse_merge = function
+  | `List [ `String a; `String b ] -> (a, b)
+  | json -> split_merge_string (to_string json)
+
 let load path =
   let json = Yojson.Safe.from_file path in
 
@@ -608,9 +614,7 @@ let load path =
   (* Build merge table *)
   let merges = Hashtbl.create (List.length merges_json) in
   List.iteri (fun rank merge_json ->
-    let merge_str = to_string merge_json in
-    let pair = split_merge_string merge_str in
-    Hashtbl.replace merges pair rank
+    Hashtbl.replace merges (parse_merge merge_json) rank
   ) merges_json;
 
   (* Parse pre_tokenizer *)
