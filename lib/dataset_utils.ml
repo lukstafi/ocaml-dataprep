@@ -99,6 +99,8 @@ let regular_file_exists ~role path =
   in
   match (Unix.lstat path).Unix.st_kind with
   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+  | exception Unix.Unix_error (e, _, _) ->
+      failwith (Printf.sprintf "%s %s cannot be looked up: %s" role path (Unix.error_message e))
   | Unix.S_REG -> true
   | Unix.S_LNK when links_to_regular () -> true
   | _ -> failwith (Printf.sprintf "%s %s is not a regular file" role path)

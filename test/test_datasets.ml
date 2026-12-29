@@ -105,7 +105,12 @@ let check_gzip_destination () =
   with_temp_dir (fun dir ->
       expect_failure ("Decompression target " ^ dir ^ " is not a regular file") (fun () ->
           Dataset_utils.ensure_decompressed_gz ~gz_path:(Filename.concat dir "absent.gz")
-            ~target_path:dir))
+            ~target_path:dir);
+      with_fixture dir Bytes.empty (fun file ->
+          (* Which call fails first, and so the message, depends on the platform. *)
+          expect_failure "" (fun () ->
+              Dataset_utils.ensure_decompressed_gz ~gz_path:file
+                ~target_path:(Filename.concat file "data"))))
 
 (* A directory: unlike a file without read permission, root cannot read it either. *)
 let check_gzip_unreadable () =
