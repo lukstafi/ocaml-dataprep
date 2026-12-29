@@ -163,27 +163,32 @@ let check_cifar10 () =
       with_fixture dir (Bytes.sub batch 0 (Bytes.length batch - 1)) (fun path ->
           expect_failure ("File " ^ path ^ " has unexpected size") (fun () -> read path)))
 
+let cifar10_batch_names =
+  List.init 5 (fun i -> Printf.sprintf "data_batch_%d.bin" (i + 1)) @ [ "test_batch.bin" ]
+
+let write_cifar10_batches ~records_in_batch dataset_dir =
+  List.iteri
+    (fun batch name ->
+      let count = records_in_batch name in
+      let bytes = Bytes.make (3073 * count) '\000' in
+      for record = 0 to count - 1 do
+        let offset = 3073 * record in
+        Bytes.set_uint8 bytes offset ((batch + record) mod 10);
+        Bytes.set_uint8 bytes (offset + 1) (1 + (2 * batch) + record)
+      done;
+      Out_channel.with_open_bin (Filename.concat dataset_dir name) (fun oc ->
+          output_bytes oc bytes))
+    cifar10_batch_names
+
 let with_cifar10_cache ~records_in_batch f =
   with_temp_dir (fun dataset_dir ->
-      let filenames = List.init 5 (fun i -> Printf.sprintf "data_batch_%d.bin" (i + 1)) in
-      let filenames = filenames @ [ "test_batch.bin" ] in
       let path name = Filename.concat dataset_dir name in
       Fun.protect
         ~finally:(fun () ->
           List.iter (fun name -> if Sys.file_exists (path name) then Sys.remove (path name))
-            filenames)
+            cifar10_batch_names)
         (fun () ->
-          List.iteri
-            (fun batch name ->
-              let count = records_in_batch name in
-              let bytes = Bytes.make (3073 * count) '\000' in
-              for record = 0 to count - 1 do
-                let offset = 3073 * record in
-                Bytes.set_uint8 bytes offset ((batch + record) mod 10);
-                Bytes.set_uint8 bytes (offset + 1) (1 + (2 * batch) + record)
-              done;
-              Out_channel.with_open_bin (path name) (fun oc -> output_bytes oc bytes))
-            filenames;
+          write_cifar10_batches ~records_in_batch dataset_dir;
           f dataset_dir))
 
 let check_cifar_count batch_name () =
@@ -193,22 +198,139 @@ let check_cifar_count batch_name () =
       expect_failure (Printf.sprintf "File %s: expected 2 records, found 1" path)
         (fun () -> Cifar10.For_tests.load_batches ~dataset_dir ~records_per_batch:2))
 
+(* What [write_cifar10_batches] writes with two records in each batch. *)
+let check_cifar_records (train, test) =
+  let check batches first_batch (images, labels) =
+    let count = 2 * batches in
+    check_dims "CIFAR-10 assembled images" [| count; 32; 32; 3 |] images;
+    check_dims "CIFAR-10 assembled labels" [| count |] labels;
+    for row = 0 to count - 1 do
+      let batch = first_batch + (row / 2) and record = row mod 2 in
+      if Genarray.get labels [| row |] <> (batch + record) mod 10
+         || Genarray.get images [| row; 0; 0; 0 |] <> 1 + (2 * batch) + record
+      then failwith (Printf.sprintf "wrong CIFAR-10 record %d from batch %d" record batch)
+    done
+  in
+  check 5 0 train;
+  check 1 5 test
+
 let check_cifar_batch_order () =
   with_cifar10_cache ~records_in_batch:(fun _ -> 2) (fun dataset_dir ->
-      let train, test = Cifar10.For_tests.load_batches ~dataset_dir ~records_per_batch:2 in
-      let check batches first_batch (images, labels) =
-        let count = 2 * batches in
-        check_dims "CIFAR-10 assembled images" [| count; 32; 32; 3 |] images;
-        check_dims "CIFAR-10 assembled labels" [| count |] labels;
-        for row = 0 to count - 1 do
-          let batch = first_batch + (row / 2) and record = row mod 2 in
-          if Genarray.get labels [| row |] <> (batch + record) mod 10
-             || Genarray.get images [| row; 0; 0; 0 |] <> 1 + (2 * batch) + record
-          then failwith (Printf.sprintf "wrong CIFAR-10 record %d from batch %d" record batch)
-        done
+      check_cifar_records (Cifar10.For_tests.load_batches ~dataset_dir ~records_per_batch:2))
+
+let rec remove_tree path =
+  if Sys.is_directory path then (
+    Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+    Unix.rmdir path)
+  else Sys.remove path
+
+(* A cache directory below the current one: a tar that is not the one of Windows reads the colon of
+   an absolute path there as a host name. *)
+let with_cifar_cache_dir f =
+  let cache_dir = Filename.temp_dir ~temp_dir:Filename.current_dir_name "cifar-" "" in
+  Fun.protect ~finally:(fun () -> remove_tree cache_dir) (fun () -> f cache_dir)
+
+let cifar_dir_name = "cifar-10-batches-bin"
+let cifar_archive_name = "cifar-10-binary.tar.gz"
+
+let write_cifar_dir ?(records_in_batch = fun _ -> 2) parent =
+  let dir = Filename.concat parent cifar_dir_name in
+  Unix.mkdir dir 0o755;
+  write_cifar10_batches ~records_in_batch dir;
+  dir
+
+(* Leaves only the archive in [cache_dir]. [damage] edits the directory before it is archived. *)
+let write_cifar_archive ?(damage = ignore) cache_dir =
+  let dir = write_cifar_dir cache_dir in
+  damage dir;
+  let archive_path = Filename.concat cache_dir cifar_archive_name in
+  let command =
+    Filename.quote_command "tar" [ "-czf"; archive_path; "-C"; cache_dir; cifar_dir_name ]
+  in
+  if Unix.system command <> Unix.WEXITED 0 then failwith "cannot create the CIFAR-10 archive";
+  remove_tree dir
+
+let load_cifar cache_dir = Cifar10.For_tests.load_from ~cache_dir ~records_per_batch:2
+
+let check_entries cache_dir expected =
+  let actual = List.sort compare (Array.to_list (Sys.readdir cache_dir)) in
+  if actual <> List.sort compare expected then
+    failwith ("unexpected cache entries: " ^ String.concat ", " actual)
+
+let check_cifar_interrupted () =
+  with_cifar_cache_dir (fun cache_dir ->
+      let archive_path = Filename.concat cache_dir cifar_archive_name in
+      (* The archive has the batch that was the sign of a complete cache, and lacks another. *)
+      write_cifar_archive cache_dir
+        ~damage:(fun dir -> Sys.remove (Filename.concat dir "data_batch_5.bin"));
+      expect_failure (Printf.sprintf "The archive %s is incomplete: data_batch_5.bin" archive_path)
+        (fun () -> load_cifar cache_dir);
+      check_entries cache_dir [ cifar_archive_name ];
+      write_cifar_archive cache_dir;
+      let archive = In_channel.with_open_bin archive_path In_channel.input_all in
+      Out_channel.with_open_bin archive_path (fun oc ->
+          output_substring oc archive 0 (String.length archive / 2));
+      expect_failure ("Archive extraction failed for " ^ archive_path) (fun () ->
+          load_cifar cache_dir);
+      check_entries cache_dir [ cifar_archive_name ];
+      (* A killed process leaves its temporary directory. *)
+      let leftover = "dataprep-killed.part" in
+      Unix.mkdir (Filename.concat cache_dir leftover) 0o700;
+      ignore (write_cifar_dir (Filename.concat cache_dir leftover) ~records_in_batch:(fun _ -> 1));
+      write_cifar_archive cache_dir;
+      check_cifar_records (load_cifar cache_dir);
+      check_entries cache_dir [ cifar_archive_name; cifar_dir_name; leftover ])
+
+let check_cifar_existing_cache () =
+  with_cifar_cache_dir (fun cache_dir ->
+      let dir = write_cifar_dir cache_dir in
+      let path name = Filename.concat dir name in
+      (* Neither this file nor the bad archive may be touched. *)
+      Out_channel.with_open_bin (path "notes.txt") (fun oc -> output_string oc "mine");
+      Out_channel.with_open_bin (Filename.concat cache_dir cifar_archive_name) (fun oc ->
+          output_string oc "not an archive");
+      check_cifar_records (load_cifar cache_dir);
+      let refused reason =
+        let before = Sys.readdir dir in
+        expect_failure
+          (Printf.sprintf "The cached %s is incomplete: %s" dir reason)
+          (fun () -> load_cifar cache_dir);
+        if Sys.readdir dir <> before then failwith "a refused CIFAR-10 cache was changed"
       in
-      check 5 0 train;
-      check 1 5 test)
+      Out_channel.with_open_bin (path "data_batch_3.bin") (fun oc ->
+          output_string oc (String.make 3073 '\000'));
+      refused "data_batch_3.bin has 3073 bytes instead of 6146";
+      Sys.remove (path "data_batch_3.bin");
+      refused "data_batch_3.bin: ")
+
+(* [check] is called on the extracted directory just before the rename, so it stands for another
+   process that takes the name at the last moment. *)
+let check_extraction_race () =
+  let race ~winner_records =
+    with_cifar_cache_dir (fun cache_dir ->
+        write_cifar_archive cache_dir;
+        let target_dir = Filename.concat cache_dir cifar_dir_name in
+        let batch dir = Filename.concat dir "test_batch.bin" in
+        let check dir =
+          if dir <> target_dir then
+            ignore (write_cifar_dir cache_dir ~records_in_batch:(fun _ -> winner_records));
+          if (Unix.stat (batch dir)).st_size mod 6146 = 0 then Ok () else Error "short batch"
+        in
+        let finally () =
+          check_entries cache_dir [ cifar_archive_name; cifar_dir_name ];
+          if (Unix.stat (batch target_dir)).st_size <> 3073 * winner_records then
+            failwith "the directory of the other process was replaced"
+        in
+        match
+          Dataset_utils.ensure_extracted_dir ~url:"file:///absent"
+            ~archive_path:(Filename.concat cache_dir cifar_archive_name)
+            ~target_dir ~check
+        with
+        | () -> finally ()
+        | exception exn -> finally (); raise exn)
+  in
+  race ~winner_records:4;
+  expect_failure "Cannot move the extracted files to " (fun () -> race ~winner_records:1)
 
 type 'kind generated = (float, 'kind, c_layout) Genarray.t * (float, 'kind, c_layout) Genarray.t
 
@@ -341,7 +463,10 @@ let () =
       "gzip linked cache", check_gzip_symlink;
       "Cifar10", check_cifar10; "short CIFAR training batch", check_cifar_count "data_batch_5.bin";
       "short CIFAR test batch", check_cifar_count "test_batch.bin";
-      "CIFAR batch ordering", check_cifar_batch_order; "Half_moons", check_half_moons;
+      "CIFAR batch ordering", check_cifar_batch_order;
+      "interrupted CIFAR extraction", check_cifar_interrupted;
+      "existing CIFAR cache", check_cifar_existing_cache; "extraction race", check_extraction_race;
+      "Half_moons", check_half_moons;
       "Circles", check_circles; "unseeded generators", check_unseeded;
       "generators in two domains", check_two_domains; "Names", check_names ];
   if Sys.getenv_opt "RUN_INTEGRATION_TESTS" = Some "1" then

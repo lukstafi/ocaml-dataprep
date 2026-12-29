@@ -51,7 +51,36 @@ val ensure_extracted_archive :
 
     @raise Failure
       if the download or the extraction fails, the archive is of another type, or [check_file] is
-      still missing afterwards. *)
+      still missing afterwards.
+
+    An extraction interrupted after it wrote [check_file] is taken as complete by later calls. For
+    an archive that holds one directory, use {!ensure_extracted_dir}. *)
+
+val ensure_extracted_dir :
+  url:string ->
+  archive_path:string ->
+  target_dir:string ->
+  check:(string -> (unit, string) result) ->
+  unit
+(** [ensure_extracted_dir ~url ~archive_path ~target_dir ~check] makes [target_dir] a directory that
+    satisfies [check], which is given the path of a directory, possibly missing, and returns
+    [Error reason] if it is incomplete.
+
+    If [target_dir] does not exist, [url] is downloaded to [archive_path] unless that exists, and the
+    archive, of the kind {!ensure_extracted_archive} supports, is extracted into a temporary sibling
+    of [target_dir]. The directory in it that has the base name of [target_dir] is renamed to
+    [target_dir] once [check] accepts it. A process killed during extraction may leave the temporary
+    directory [dataprep-*.part], which later calls ignore.
+
+    What already has the name [target_dir] is never changed or deleted. A directory, or a symlink to
+    one, is reused if [check] accepts it. Anything else is refused. If another process creates
+    [target_dir] during the extraction, its directory is subject to the same check, unless it is
+    still empty: then it may be replaced. The archived directory must hold no links to the outside of
+    it, since they may break when it moves.
+
+    @raise Failure
+      if the download or the extraction fails, the archive is of another type, or [check] rejects an
+      existing [target_dir] or the contents of the archive; the message names what to delete. *)
 
 val ensure_decompressed_gz : gz_path:string -> target_path:string -> bool
 (** [ensure_decompressed_gz ~gz_path ~target_path] decompresses the gzip file [gz_path] to

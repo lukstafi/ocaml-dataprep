@@ -14,11 +14,15 @@ val load :
 
     The binary distribution of the dataset is downloaded and extracted on first use into
     [Dataset_utils.get_cache_dir "cifar-10-bin"]; later calls read the cached copy. Progress
-    messages are printed on standard output. To recover from an incomplete extraction, delete
-    the extracted [cifar-10-batches-bin] directory and retry.
+    messages are printed on standard output.
 
-    @raise Failure if the download or extraction fails, or a batch file has an incomplete record
-      or has a record count other than 10000. *)
+    The extracted directory [cifar-10-batches-bin] gets its name only when it holds six batches of
+    10000 records, so an interrupted call does not stop the next one: see
+    {!Dataset_utils.ensure_extracted_dir}. A directory of that name with a missing batch or one of
+    another size, such as version 0.1.0 could leave, is refused and not changed.
+
+    @raise Failure if the download or extraction fails, or the archive or the cached directory is
+      incomplete; the message then names what to delete before the next call. *)
 
 module For_tests : sig
   val read_cifar_batch :
@@ -34,5 +38,15 @@ module For_tests : sig
     * ((int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t
       * (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t)
   (** Load the five training batches and test batch from a synthetic cache. *)
+
+  val load_from :
+    cache_dir:string ->
+    records_per_batch:int ->
+    ((int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t
+    * (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t)
+    * ((int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t
+      * (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Genarray.t)
+  (** {!load} for another cache directory and batch size. An archive already in [cache_dir] is not
+      downloaded. *)
 end
 (** Test access to local CIFAR-10 binary batches. *)
