@@ -240,26 +240,44 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
     h#set_useragent "ocaml-dataprep/0.1.0";
     configure_ca h;
     if headers <> [] then h#set_httpheader headers;
-    let http_error code = Error (Final (Printf.sprintf "HTTP Error: %d" code)) in
     let result =
       try
         h#set_writefunction (fun s ->
             output_string oc s;
             String.length s);
-        h#perform;
-        let code = h#get_responsecode in
-        close_out oc;
-        (* A [file:] URL has no response code. *)
-        if code = 0 || (code >= 200 && code < 300) then Ok () else http_error code
-      with
-      (* The page that came with the error broke off; the answer stands. *)
-      | Curl.CurlException _ when h#get_responsecode >= 400 -> http_error h#get_responsecode
-      | Curl.CurlException (code, _, msg) -> (
-          let msg = Printf.sprintf "Curl error: %s" msg in
-          match code with
-          | Curl.CURLE_WRITE_ERROR | Curl.CURLE_TOO_MANY_REDIRECTS -> Error (Final msg)
-          | _ -> Error (Libcurl_failed msg))
-      | exn -> Error (Final (Printf.sprintf "Download exception: %s" (Printexc.to_string exn)))
+        let transfer =
+          match h#perform with
+          | () -> Ok ()
+          | exception Curl.CurlException (code, _, msg) -> Error (code, msg)
+        in
+        let status = h#get_responsecode and proxy_status = h#get_httpconnectcode in
+        let http_error =
+          match transfer with
+          (* A [file:] URL has no response code. *)
+          | Ok () when status = 0 || (status >= 200 && status < 300) -> None
+          | Ok () -> Some (string_of_int status)
+          (* The page that came with the error broke off; the answer stands. *)
+          | Error _ when status >= 400 -> Some (string_of_int status)
+          | Error _ when proxy_status >= 400 ->
+              Some (Printf.sprintf "%d from the proxy" proxy_status)
+          | Error _ -> None
+        in
+        match http_error with
+        (* Before the file is closed: whether the page of an error can be written does not matter. *)
+        | Some status -> Error (Final ("HTTP Error: " ^ status))
+        | None -> (
+            (* Writes what is left in the buffer. When the file cannot be written, this fails, also
+               if that was already the reason for the error of libcurl. *)
+            close_out oc;
+            match transfer with
+            | Ok () -> Ok ()
+            | Error (code, msg) ->
+                let msg = "Curl error: " ^ msg in
+                (* Not a pattern: [code] is outside of its type for the errors that the bindings do
+                   not know. *)
+                if code = Curl.CURLE_TOO_MANY_REDIRECTS then Error (Final msg)
+                else Error (Libcurl_failed msg))
+      with exn -> Error (Final (Printf.sprintf "Download exception: %s" (Printexc.to_string exn)))
     in
     (* Closed before the system curl writes to the file, and before the rename on Windows. *)
     close_out_noerr oc;

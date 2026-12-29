@@ -34,10 +34,11 @@ val download_file : string -> string -> unit
 
     If libcurl itself fails, for instance on a TLS or connection error, the system [curl] command
     starts again from the beginning, without the user's [.curlrc]. An HTTP error ends the download
-    instead: the server has answered, and another client would only repeat the request and the
-    headers in it. This includes the 5xx errors. A server that is overloaded or down is not helped by
-    a second request at once; whether and when to call again is for the caller to decide. Nor does
-    the system [curl] run after too many redirects or when the file cannot be written.
+    instead: the server, or the proxy, has answered, and another client would only repeat the
+    request and the headers in it. This includes the 5xx errors. A server that is overloaded or down
+    is not helped by a second request at once; whether and when to call again is for the caller to
+    decide. Nor does the system [curl] run after too many redirects or when the file cannot be
+    written.
 
     Either attempt stops when it receives less than 1000 bytes per second on average for 60 seconds.
     This is far below any usable connection and outlasts a short interruption, so a slow but steady

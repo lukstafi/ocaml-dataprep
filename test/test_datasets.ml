@@ -493,9 +493,10 @@ let serve_requests handlers =
 
 let serve handlers = serve_requests (List.map (fun handler _request -> handler) handlers)
 
-let send_header socket length =
+let send_header ?(status = 200) socket length =
   send socket
-    (Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" length)
+    (Printf.sprintf "HTTP/1.1 %d Status\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" status
+       length)
 
 (* Ends the connection without an answer, which is an error of libcurl. *)
 let hang_up _socket = ()
@@ -730,14 +731,14 @@ let check_header_of_system_curl () =
 (* The system curl cannot help after any of these, and must not send the header again. *)
 let check_final_errors () =
   with_download_dir (fun dir ->
-      let check what expected answer =
+      let check ?(url_of_server = Fun.id) what expected answer =
         let requests = Atomic.make 0 in
-        let handler request socket =
-          if contains ~sub:made_up_header request then Atomic.incr requests;
+        let handler socket =
+          Atomic.incr requests;
           answer socket
         in
         (* More than the library and the system curl ask for when they are redirected. *)
-        let url = serve_requests (List.init 100 (fun _ -> handler)) in
+        let url = url_of_server (serve (List.init 100 (fun _ -> handler))) in
         expect_system_curl_runs what 0 (fun () ->
             match
               Dataset_utils.download_file_with_headers ~headers:[ made_up_header ] url
@@ -752,11 +753,7 @@ let check_final_errors () =
         Atomic.get requests
       in
       let check_status ?(length = 0) status =
-        let answer socket =
-          send socket
-            (Printf.sprintf "HTTP/1.1 %d Error\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
-               status length)
-        in
+        let answer socket = send_header ~status socket length in
         let what = Printf.sprintf "HTTP %d, %d bytes missing" status length in
         if check what (Printf.sprintf "HTTP Error: %d" status) answer <> 1 then
           failwith (what ^ ": expected one request")
@@ -767,27 +764,52 @@ let check_final_errors () =
         send socket
           "HTTP/1.1 302 Found\r\nLocation: /data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
       in
-      ignore (check "redirect loop" "Curl error: " redirect));
+      ignore (check "redirect loop" "Curl error: " redirect);
+      (* The proxy refuses the CONNECT request, so that the server of the URL is never asked. *)
+      let previous = Option.value (Sys.getenv_opt "https_proxy") ~default:"" in
+      let url_of_server proxy =
+        Unix.putenv "https_proxy" proxy;
+        "https://dataprep.invalid/data"
+      in
+      Fun.protect ~finally:(fun () -> Unix.putenv "https_proxy" previous) (fun () ->
+          let refuse socket = send_header ~status:403 socket 0 in
+          if check ~url_of_server "proxy" "HTTP Error: 403 from the proxy" refuse <> 1 then
+            failwith "proxy: expected one request"))
+
+(* The limit on the size of a file stands for a full disk. It would also hold for the output of the
+   download, if that were a file. *)
+let check_full_disk () =
   if not Sys.win32 then
     with_download_dir (fun dir ->
-        let requests = Atomic.make 0 in
-        let answer socket =
-          Atomic.incr requests;
-          send_header socket 100_000;
-          send socket (String.make 100_000 'x')
+        let check what expected answer =
+          let requests = Atomic.make 0 in
+          let answer socket =
+            Atomic.incr requests;
+            answer socket
+          in
+          let limited = {|trap "" XFSZ; ulimit -f 1; exec "$@" 2>&1|} in
+          let ic =
+            Unix.open_process_args_in "sh"
+              [| "sh"; "-c"; limited; "sh"; Sys.executable_name; download_argument;
+                 serve [ answer; answer ]; Filename.concat dir "data" |]
+          in
+          let printed = In_channel.input_all ic in
+          if Unix.close_process_in ic = Unix.WEXITED 0 then failwith (what ^ ": no error");
+          if not (contains ~sub:expected printed) then
+            failwith (Printf.sprintf "%s: wrong error: %s" what printed);
+          if Atomic.get requests <> 1 then failwith (what ^ ": expected one request");
+          check_entries dir []
         in
-        (* The limit on the size of a file stands for a full disk. It would also hold for the output
-           of this test, if that is a file. *)
-        let limited = {|trap "" XFSZ; ulimit -f 1; exec "$@" >/dev/null 2>&1|} in
-        let pid =
-          Unix.create_process "sh"
-            [| "sh"; "-c"; limited; "sh"; Sys.executable_name; download_argument;
-               serve [ answer; answer ]; Filename.concat dir "data" |]
-            Unix.stdin Unix.stdout Unix.stderr
+        let send_part ?status ~length sent socket =
+          send_header ?status socket length;
+          send socket (String.make sent 'x')
         in
-        if snd (Unix.waitpid [] pid) = Unix.WEXITED 0 then failwith "full disk: no error";
-        if Atomic.get requests <> 1 then failwith "full disk: expected one request";
-        check_entries dir [])
+        check "full disk" "Download exception: " (send_part ~length:100_000 100_000);
+        (* Less than the buffer of the channel, which is written when it is closed. *)
+        check "full disk, buffered page of an error" "HTTP Error: 401"
+          (send_part ~status:401 ~length:4096 4096);
+        check "full disk, buffered part of a file" "Download exception: "
+          (send_part ~length:8192 4096))
 
 let check_download_destination () =
   let absent = "file:///absent" in
@@ -1025,6 +1047,7 @@ let run_tests () =
       "stalled server", with_deadline check_stalled_server;
       "header of the system curl", with_deadline check_header_of_system_curl;
       "errors without a fallback", with_deadline check_final_errors;
+      "full disk", with_deadline check_full_disk;
       "download destination", with_deadline check_download_destination;
       "reused temporary name", with_deadline check_reused_part_name;
       "Half_moons", check_half_moons;
