@@ -32,11 +32,17 @@ val download_file : string -> string -> unit
     existing certificate bundle; without one, libcurl uses the certificate store of the system on
     Windows and its own default elsewhere.
 
-    If libcurl fails, the system [curl] command starts again from the beginning, without the user's
-    [.curlrc]. Either attempt stops when it receives less than 1000 bytes per second on average for
-    60 seconds. This is far below any usable connection and outlasts a short interruption, so a slow
-    but steady server is not cut off: there is no limit on the total time. A connection that does
-    not open is given up after curl's default of 5 minutes.
+    If libcurl itself fails, for instance on a TLS or connection error, the system [curl] command
+    starts again from the beginning, without the user's [.curlrc]. An HTTP error ends the download
+    instead: the server has answered, and another client would only repeat the request and the
+    headers in it. This includes the 5xx errors. A server that is overloaded or down is not helped by
+    a second request at once; whether and when to call again is for the caller to decide. Nor does
+    the system [curl] run after too many redirects or when the file cannot be written.
+
+    Either attempt stops when it receives less than 1000 bytes per second on average for 60 seconds.
+    This is far below any usable connection and outlasts a short interruption, so a slow but steady
+    server is not cut off: there is no limit on the total time. A connection that does not open is
+    given up after curl's default of 5 minutes.
 
     An existing file is never replaced. What has the name [dest_path], when the call starts or when
     the download is complete, decides:
@@ -50,7 +56,7 @@ val download_file : string -> string -> unit
     The last look is just before the rename; a file that appears between the two may be replaced.
 
     @raise Failure
-      if both attempts fail, [dest_path] is refused, or the download cannot be renamed to it. *)
+      if the download fails, [dest_path] is refused, or the download cannot be renamed to it. *)
 
 val download_file_with_headers : ?headers:string list -> string -> string -> unit
 (** Like {!download_file}, sending the additional HTTP [headers], for instance
@@ -133,5 +139,8 @@ val parse_int_cell : context:(unit -> string) -> string -> int
 
 module For_tests : sig
   val download_file : stall_seconds:int -> string -> string -> unit
+  (** {!Dataset_utils.download_file} with another time to wait for a stalled transfer. *)
+
+  val system_curl_runs : unit -> int
+  (** How many downloads of this process went on to the system [curl], whether it succeeded or not. *)
 end
-(** {!download_file} with another time to wait for a stalled transfer. *)

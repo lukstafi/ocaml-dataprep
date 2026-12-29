@@ -181,10 +181,12 @@ let curl_header_config headers =
   in
   String.concat "" (List.map (fun hdr -> Printf.sprintf "header = \"%s\"\n" (quote hdr)) headers)
 
+let system_curl_runs = Atomic.make 0
+
 (* The command-line curl uses the OS certificate store (Schannel on Windows, the system OpenSSL
    configuration elsewhere), so it succeeds where a CA-bundle-less libcurl fails; used as a
-   fallback when the bindings' attempt errors. [-f] makes HTTP errors fail the command instead of
-   saving the error page. *)
+   fallback when libcurl fails. [-f] makes HTTP errors fail the command instead of saving the error
+   page. *)
 let system_curl_download ~stall_seconds ~headers url part_path =
   let curl_exe =
     if Sys.win32 then
@@ -208,11 +210,17 @@ let system_curl_download ~stall_seconds ~headers url part_path =
   let args =
     [ "-q"; "--config"; "-"; "-fL" ] @ stall_args @ [ "-o"; part_path ] @ revoke_args @ [ url ]
   in
+  Atomic.incr system_curl_runs;
   match run_with_input curl_exe args (curl_header_config headers) with
   | Unix.WEXITED 0 -> Ok ()
   | _ -> Error "system curl fallback failed"
   | exception exn ->
       Error (Printf.sprintf "system curl fallback: %s" (Printexc.to_string exn))
+
+(* Whether another client may succeed where the attempt with libcurl failed. *)
+type attempt_error =
+  | Libcurl_failed of string
+  | Final of string  (* The server has answered, or the file cannot be written. *)
 
 let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_path =
   let dest_dir = Filename.dirname dest_path in
@@ -230,6 +238,7 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
     h#set_useragent "ocaml-dataprep/0.1.0";
     configure_ca h;
     if headers <> [] then h#set_httpheader headers;
+    let http_error code = Error (Final (Printf.sprintf "HTTP Error: %d" code)) in
     let result =
       try
         h#set_writefunction (fun s ->
@@ -238,10 +247,17 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
         h#perform;
         let code = h#get_responsecode in
         close_out oc;
-        if code >= 200 && code < 300 then Ok () else Error (Printf.sprintf "HTTP Error: %d" code)
+        (* A [file:] URL has no response code. *)
+        if code = 0 || (code >= 200 && code < 300) then Ok () else http_error code
       with
-      | Curl.CurlException (_code, _, msg) -> Error (Printf.sprintf "Curl error: %s" msg)
-      | exn -> Error (Printf.sprintf "Download exception: %s" (Printexc.to_string exn))
+      (* The page that came with the error broke off; the answer stands. *)
+      | Curl.CurlException _ when h#get_responsecode >= 400 -> http_error h#get_responsecode
+      | Curl.CurlException (code, _, msg) -> (
+          let msg = Printf.sprintf "Curl error: %s" msg in
+          match code with
+          | Curl.CURLE_WRITE_ERROR | Curl.CURLE_TOO_MANY_REDIRECTS -> Error (Final msg)
+          | _ -> Error (Libcurl_failed msg))
+      | exn -> Error (Final (Printf.sprintf "Download exception: %s" (Printexc.to_string exn)))
     in
     (* Closed before the system curl writes to the file, and before the rename on Windows. *)
     close_out_noerr oc;
@@ -256,7 +272,8 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
         let result =
           match bindings_attempt oc with
           | Ok () -> Ok ()
-          | Error msg -> (
+          | Error (Final msg) -> Error msg
+          | Error (Libcurl_failed msg) -> (
               Printf.printf "Bindings download failed (%s); retrying with the system curl.\n%!" msg;
               match system_curl_download ~stall_seconds ~headers url part_path with
               | Ok () -> Ok ()
@@ -436,4 +453,6 @@ let parse_int_cell ~context s =
 module For_tests = struct
   let download_file ~stall_seconds url dest_path =
     download_impl ~stall_seconds ~headers:[] url dest_path
+
+  let system_curl_runs () = Atomic.get system_curl_runs
 end

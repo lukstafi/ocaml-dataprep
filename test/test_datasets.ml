@@ -497,9 +497,8 @@ let send_header socket length =
   send socket
     (Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" length)
 
-let refuse socket =
-  send socket
-    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+(* Ends the connection without an answer, which is an error of libcurl. *)
+let hang_up _socket = ()
 
 (* Sends the first half of [contents], reports it, and waits before the second half. *)
 type paused = { half_sent : Semaphore.Binary.t; resume : Semaphore.Binary.t; contents : string }
@@ -595,6 +594,14 @@ let check_one_killed () =
       expect_success "finished after the kill" second_pid;
       check_survivor dir dest_path second.contents)
 
+let expect_system_curl_runs what expected f =
+  let before = Dataset_utils.For_tests.system_curl_runs () in
+  let result = f () in
+  let runs = Dataset_utils.For_tests.system_curl_runs () - before in
+  if runs <> expected then
+    failwith (Printf.sprintf "%s: expected %d runs of the system curl, got %d" what expected runs);
+  result
+
 let stall_seconds = 2
 
 (* The curl package does not promise the command. Windows has it as a part of the system. *)
@@ -617,7 +624,8 @@ let check_steady_server () =
   let check what handlers =
     with_download_dir (fun dir ->
         let dest_path = Filename.concat dir "data" in
-        Dataset_utils.For_tests.download_file ~stall_seconds (serve handlers) dest_path;
+        expect_system_curl_runs what (List.length handlers - 1) (fun () ->
+            Dataset_utils.For_tests.download_file ~stall_seconds (serve handlers) dest_path);
         check_contents what dest_path (String.concat "" (List.init chunks (fun _ -> chunk)));
         check_entries dir [ "data" ])
   in
@@ -629,7 +637,7 @@ let check_steady_server () =
         let previous = Option.value (Sys.getenv_opt "CURL_HOME") ~default:"" in
         Unix.putenv "CURL_HOME" curl_home;
         Fun.protect ~finally:(fun () -> Unix.putenv "CURL_HOME" previous) (fun () ->
-            check "steady server, system curl" [ refuse; steady ]))
+            check "steady server, system curl" [ hang_up; steady ]))
 
 let check_stalled_server () =
   with_download_dir (fun dir ->
@@ -665,7 +673,7 @@ let command_lines () =
   if Unix.close_process_in ic <> Unix.WEXITED 0 then failwith "cannot list the processes";
   String.split_on_char '\n' lines
 
-(* The library's attempt is refused, so that the system curl sends the header. *)
+(* The library's attempt gets no answer, so that the system curl sends the header. *)
 let check_header_of_system_curl () =
   if Lazy.force has_system_curl then
     with_download_dir (fun dir ->
@@ -699,7 +707,7 @@ let check_header_of_system_curl () =
           if contains ~sub:made_up_token printed then failwith (name ^ ": the token was printed");
           (url, printed, status)
         in
-        let url, _, status = download "data" [ refuse; answer ] in
+        let url, _, status = download "data" [ hang_up; answer ] in
         if status <> Unix.WEXITED 0 then failwith "the download with a header failed";
         check_contents "with a header" (Filename.concat dir "data") "data";
         (match !listed with
@@ -713,11 +721,73 @@ let check_header_of_system_curl () =
             if List.exists (contains ~sub:made_up_token) lines then
               failwith "the token is on a command line";
             print_endline "PASS command line of the system curl");
-        let url, printed, status = download "refused" [ refuse; refuse ] in
-        if status = Unix.WEXITED 0 then failwith "a refused download succeeded";
+        let url, printed, status = download "unanswered" [ hang_up; hang_up ] in
+        if status = Unix.WEXITED 0 then failwith "an unanswered download succeeded";
         if not (contains ~sub:("Failed to download " ^ url) printed) then
           failwith "the error was not captured";
-        check_entries dir [ "data"; "data.log"; "refused.log" ])
+        check_entries dir [ "data"; "data.log"; "unanswered.log" ])
+
+(* The system curl cannot help after any of these, and must not send the header again. *)
+let check_final_errors () =
+  with_download_dir (fun dir ->
+      let check what expected answer =
+        let requests = Atomic.make 0 in
+        let handler request socket =
+          if contains ~sub:made_up_header request then Atomic.incr requests;
+          answer socket
+        in
+        (* More than any libcurl or curl asks for when it is redirected. *)
+        let url = serve_requests (List.init 100 (fun _ -> handler)) in
+        expect_system_curl_runs what 0 (fun () ->
+            match
+              Dataset_utils.download_file_with_headers ~headers:[ made_up_header ] url
+                (Filename.concat dir "data")
+            with
+            | () -> failwith (what ^ ": the download succeeded")
+            | exception Failure message ->
+                if not (String.starts_with ~prefix:("Failed to download " ^ url ^ ": " ^ expected)
+                          message)
+                then failwith (Printf.sprintf "%s: wrong error: %s" what message));
+        check_entries dir [];
+        Atomic.get requests
+      in
+      let check_status ?(length = 0) status =
+        let answer socket =
+          send socket
+            (Printf.sprintf "HTTP/1.1 %d Error\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+               status length)
+        in
+        let what = Printf.sprintf "HTTP %d, %d bytes missing" status length in
+        if check what (Printf.sprintf "HTTP Error: %d" status) answer <> 1 then
+          failwith (what ^ ": expected one request")
+      in
+      List.iter check_status [ 401; 403; 404; 500; 503 ];
+      check_status ~length:10 401;
+      let redirect socket =
+        send socket
+          "HTTP/1.1 302 Found\r\nLocation: /data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      in
+      ignore (check "redirect loop" "Curl error: " redirect));
+  if not Sys.win32 then
+    with_download_dir (fun dir ->
+        let requests = Atomic.make 0 in
+        let answer socket =
+          Atomic.incr requests;
+          send_header socket 100_000;
+          send socket (String.make 100_000 'x')
+        in
+        (* The limit on the size of a file stands for a full disk. It would also hold for the output
+           of this test, if that is a file. *)
+        let limited = {|trap "" XFSZ; ulimit -f 1; exec "$@" >/dev/null 2>&1|} in
+        let pid =
+          Unix.create_process "sh"
+            [| "sh"; "-c"; limited; "sh"; Sys.executable_name; download_argument;
+               serve [ answer; answer ]; Filename.concat dir "data" |]
+            Unix.stdin Unix.stdout Unix.stderr
+        in
+        if snd (Unix.waitpid [] pid) = Unix.WEXITED 0 then failwith "full disk: no error";
+        if Atomic.get requests <> 1 then failwith "full disk: expected one request";
+        check_entries dir [])
 
 let check_download_destination () =
   let absent = "file:///absent" in
@@ -736,6 +806,12 @@ let check_download_destination () =
       (* Another process may finish after [ensure_file] misses the file and before it calls this. *)
       Dataset_utils.download_file absent dest_path;
       check_contents "existing file" dest_path "data";
+      if not Sys.win32 then (
+        let copy = Filename.concat dir "copy" in
+        expect_system_curl_runs "file URL" 0 (fun () ->
+            Dataset_utils.download_file ("file://" ^ dest_path) copy);
+        check_contents "file URL" copy "data";
+        Sys.remove copy);
       check_entries dir [ "data"; "data.part" ]);
   with_download_dir (fun dir ->
       refused dir;
@@ -886,7 +962,10 @@ let check_names () =
 
 let check_download name train_count image_size load =
   Printf.printf "Loading %s (downloads enabled)\n%!" name;
-  let ((train_images, train_labels), (test_images, test_labels)) = load () in
+  (* The fallback would hide that the library's own downloads fail. *)
+  let ((train_images, train_labels), (test_images, test_labels)) =
+    expect_system_curl_runs name 0 load
+  in
   check_dims (name ^ " training images") (Array.append [| train_count |] image_size) train_images;
   check_dims (name ^ " training labels") [| train_count |] train_labels;
   check_dims (name ^ " test images") (Array.append [| 10_000 |] image_size) test_images;
@@ -945,6 +1024,7 @@ let run_tests () =
       "slow but steady server", with_deadline check_steady_server;
       "stalled server", with_deadline check_stalled_server;
       "header of the system curl", with_deadline check_header_of_system_curl;
+      "errors without a fallback", with_deadline check_final_errors;
       "download destination", with_deadline check_download_destination;
       "reused temporary name", with_deadline check_reused_part_name;
       "Half_moons", check_half_moons;
