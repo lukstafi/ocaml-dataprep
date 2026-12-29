@@ -38,8 +38,7 @@ let draw_circle ~image_size image cx cy r =
         channels)
       - labels is a bigarray of shape [len; 1] (batch, output) containing the circle count *)
 let generate_with_kind kind ?(config = Config.default) ~len () =
-  (match config.seed with Some seed -> Random.init seed | None -> ());
-
+  Random.with_seed config.seed @@ fun state ->
   let image_size = config.image_size in
   let max_radius = config.max_radius in
   let min_radius = config.min_radius in
@@ -63,15 +62,15 @@ let generate_with_kind kind ?(config = Config.default) ~len () =
   (* Generate each image *)
   for i = 0 to len - 1 do
     (* Random number of circles (1 to max_circles) *)
-    let num_circles = 1 + Random.int max_circles in
+    let num_circles = 1 + Random.State.int state max_circles in
 
     (* Draw each circle *)
     for _ = 1 to num_circles do
-      let r = min_radius + Random.int radius_range in
+      let r = min_radius + Random.State.int state radius_range in
       (* Ensure circle center is within bounds so circle is at least partially visible *)
       let margin = max 0 (r - (image_size / 4)) in
-      let cx = margin + Random.int (image_size - (2 * margin)) in
-      let cy = margin + Random.int (image_size - (2 * margin)) in
+      let cx = margin + Random.State.int state (image_size - (2 * margin)) in
+      let cy = margin + Random.State.int state (image_size - (2 * margin)) in
 
       (* Draw into a view of this image *)
       let image_slice = Genarray.slice_left images [| i |] in

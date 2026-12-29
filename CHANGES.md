@@ -9,6 +9,8 @@
 - Fix a rare negative random draw in `Circles`. Its data for the same seed is otherwise unchanged.
 - Fix constant random draws in `Half_moons` and `Circles` for seed `-1` and its 32-bit aliases.
   Their data for these seeds changes.
+- `Half_moons` and `Circles` calls with a seed give the same data also when other calls run at the
+  same time, in other domains or threads.
 
 ## 0.1.0 (2026-12-04)
 
