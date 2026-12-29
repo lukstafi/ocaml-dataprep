@@ -63,8 +63,8 @@ val ensure_extracted_dir :
   check:(string -> (unit, string) result) ->
   unit
 (** [ensure_extracted_dir ~url ~archive_path ~target_dir ~check] makes [target_dir] a directory that
-    satisfies [check], which is given the path of a directory, possibly missing, and returns
-    [Error reason] if it is incomplete.
+    satisfies [check], which is given the path of a directory and returns [Error reason] if its
+    contents are incomplete.
 
     If [target_dir] does not exist, [url] is downloaded to [archive_path] unless that exists, and the
     archive, of the kind {!ensure_extracted_archive} supports, is extracted into a temporary sibling
@@ -73,10 +73,10 @@ val ensure_extracted_dir :
     directory [dataprep-*.part], which later calls ignore.
 
     What already has the name [target_dir] is never changed or deleted. A directory, or a symlink to
-    one, is reused if [check] accepts it. Anything else is refused. If another process creates
-    [target_dir] during the extraction, its directory is subject to the same check, unless it is
-    still empty: then it may be replaced. The archived directory must hold no links to the outside of
-    it, since they may break when it moves.
+    one, is reused if [check] accepts it. Anything else is refused. The same holds for what another
+    process creates there during the extraction, which is looked for just before the rename; only an
+    empty directory or, on Windows, a file that appears between the two may be replaced. The archived
+    directory must hold no links to the outside of it, since they may break when it moves.
 
     @raise Failure
       if the download or the extraction fails, the archive is of another type, or [check] rejects an

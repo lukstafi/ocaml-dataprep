@@ -246,14 +246,21 @@ let rec remove_tree path =
   | _ -> Unix.unlink path
 
 let ensure_extracted_dir ~url ~archive_path ~target_dir ~check =
-  let target_exists =
+  let target_exists () =
     (* [lstat], so that a dangling symlink is refused before the download. *)
     match Unix.lstat target_dir with
     | _ -> true
     | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
   in
-  if target_exists then
-    match check target_dir with
+  (* [check] judges the contents only, and may accept a file. *)
+  let check_dir stat dir =
+    match (stat dir).Unix.st_kind with
+    | Unix.S_DIR -> check dir
+    | _ -> Error "it is not a directory"
+    | exception Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
+  in
+  if target_exists () then
+    match check_dir Unix.stat target_dir with
     | Ok () -> Printf.printf "Found extracted directory %s.\n%!" target_dir
     | Error reason ->
         failwith
@@ -271,17 +278,19 @@ let ensure_extracted_dir ~url ~archive_path ~target_dir ~check =
       (fun () ->
         extract_archive ~archive_path ~extract_dir:staging_dir;
         let staged_dir = Filename.concat staging_dir (Filename.basename target_dir) in
-        (match check staged_dir with
+        (match check_dir Unix.lstat staged_dir with
         | Ok () -> ()
         | Error reason ->
             failwith
               (Printf.sprintf "The archive %s is incomplete: %s. Delete it and retry." archive_path
                  reason));
-        (* Renaming cannot replace a directory that has files, on any platform, so a cache that took
-           the name since the first check is intact. *)
-        try Sys.rename staged_dir target_dir
+        (* Another process may have taken the name. A directory that has files is safe even from the
+           rename, on any platform; the look before it protects the rest. *)
+        try
+          if target_exists () then raise (Sys_error "the name is taken");
+          Sys.rename staged_dir target_dir
         with Sys_error msg -> (
-          match check target_dir with
+          match check_dir Unix.stat target_dir with
           | Ok () -> Printf.printf "Another process extracted %s.\n%!" target_dir
           | Error reason ->
               failwith

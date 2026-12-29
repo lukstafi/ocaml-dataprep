@@ -219,7 +219,7 @@ let check_cifar_batch_order () =
       check_cifar_records (Cifar10.For_tests.load_batches ~dataset_dir ~records_per_batch:2))
 
 let rec remove_tree path =
-  if Sys.is_directory path then (
+  if (Unix.lstat path).st_kind = Unix.S_DIR then (
     Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
     Unix.rmdir path)
   else Sys.remove path
@@ -239,21 +239,26 @@ let write_cifar_dir ?(records_in_batch = fun _ -> 2) parent =
   write_cifar10_batches ~records_in_batch dir;
   dir
 
-(* Leaves only the archive in [cache_dir]. [damage] edits the directory before it is archived. *)
-let write_cifar_archive ?(damage = ignore) cache_dir =
-  let dir = write_cifar_dir cache_dir in
-  damage dir;
+(* Moves what has the name of the directory into the archive. *)
+let archive_cifar_entry cache_dir =
   let archive_path = Filename.concat cache_dir cifar_archive_name in
   let command =
     Filename.quote_command "tar" [ "-czf"; archive_path; "-C"; cache_dir; cifar_dir_name ]
   in
   if Unix.system command <> Unix.WEXITED 0 then failwith "cannot create the CIFAR-10 archive";
-  remove_tree dir
+  remove_tree (Filename.concat cache_dir cifar_dir_name)
+
+(* Leaves only the archive in [cache_dir]. [damage] edits the directory before it is archived. *)
+let write_cifar_archive ?(damage = ignore) cache_dir =
+  damage (write_cifar_dir cache_dir);
+  archive_cifar_entry cache_dir
 
 let load_cifar cache_dir = Cifar10.For_tests.load_from ~cache_dir ~records_per_batch:2
 
+let sorted_entries dir = List.sort compare (Array.to_list (Sys.readdir dir))
+
 let check_entries cache_dir expected =
-  let actual = List.sort compare (Array.to_list (Sys.readdir cache_dir)) in
+  let actual = sorted_entries cache_dir in
   if actual <> List.sort compare expected then
     failwith ("unexpected cache entries: " ^ String.concat ", " actual)
 
@@ -281,27 +286,43 @@ let check_cifar_interrupted () =
       check_cifar_records (load_cifar cache_dir);
       check_entries cache_dir [ cifar_archive_name; cifar_dir_name; leftover ])
 
+let read_file path = In_channel.with_open_bin path In_channel.input_all
+let write_file path contents =
+  Out_channel.with_open_bin path (fun oc -> output_string oc contents)
+
 let check_cifar_existing_cache () =
   with_cifar_cache_dir (fun cache_dir ->
       let dir = write_cifar_dir cache_dir in
       let path name = Filename.concat dir name in
-      (* Neither this file nor the bad archive may be touched. *)
-      Out_channel.with_open_bin (path "notes.txt") (fun oc -> output_string oc "mine");
-      Out_channel.with_open_bin (Filename.concat cache_dir cifar_archive_name) (fun oc ->
-          output_string oc "not an archive");
-      check_cifar_records (load_cifar cache_dir);
-      let refused reason =
-        let before = Sys.readdir dir in
-        expect_failure
-          (Printf.sprintf "The cached %s is incomplete: %s" dir reason)
-          (fun () -> load_cifar cache_dir);
-        if Sys.readdir dir <> before then failwith "a refused CIFAR-10 cache was changed"
+      let archive_path = Filename.concat cache_dir cifar_archive_name in
+      write_file (path "notes.txt") "mine";
+      write_file archive_path "not an archive";
+      let unchanged f =
+        let snapshot () =
+          ( sorted_entries cache_dir, read_file archive_path,
+            List.map (fun name -> (name, read_file (path name))) (sorted_entries dir) )
+        in
+        let before = snapshot () in
+        f ();
+        if snapshot () <> before then failwith "an existing CIFAR-10 cache was changed"
       in
-      Out_channel.with_open_bin (path "data_batch_3.bin") (fun oc ->
-          output_string oc (String.make 3073 '\000'));
+      unchanged (fun () -> check_cifar_records (load_cifar cache_dir));
+      let refused reason =
+        unchanged (fun () ->
+            expect_failure
+              (Printf.sprintf "The cached %s is incomplete: %s" dir reason)
+              (fun () -> load_cifar cache_dir))
+      in
+      write_file (path "data_batch_3.bin") (String.make 3073 '\000');
       refused "data_batch_3.bin has 3073 bytes instead of 6146";
       Sys.remove (path "data_batch_3.bin");
       refused "data_batch_3.bin: ")
+
+let extract_cifar ~check cache_dir =
+  Dataset_utils.ensure_extracted_dir ~url:"file:///absent"
+    ~archive_path:(Filename.concat cache_dir cifar_archive_name)
+    ~target_dir:(Filename.concat cache_dir cifar_dir_name)
+    ~check
 
 (* [check] is called on the extracted directory just before the rename, so it stands for another
    process that takes the name at the last moment. *)
@@ -321,16 +342,58 @@ let check_extraction_race () =
           if (Unix.stat (batch target_dir)).st_size <> 3073 * winner_records then
             failwith "the directory of the other process was replaced"
         in
-        match
-          Dataset_utils.ensure_extracted_dir ~url:"file:///absent"
-            ~archive_path:(Filename.concat cache_dir cifar_archive_name)
-            ~target_dir ~check
-        with
+        match extract_cifar ~check cache_dir with
         | () -> finally ()
         | exception exn -> finally (); raise exn)
   in
   race ~winner_records:4;
   expect_failure "Cannot move the extracted files to " (fun () -> race ~winner_records:1)
+
+(* The contents callback accepts everything here, so only the kind can be the reason to refuse. *)
+let check_extraction_kinds () =
+  let accept _ = Ok () in
+  let with_target f =
+    with_cifar_cache_dir (fun cache_dir -> f cache_dir (Filename.concat cache_dir cifar_dir_name))
+  in
+  let refused ?(check = accept) cache_dir message =
+    expect_failure message (fun () -> extract_cifar ~check cache_dir)
+  in
+  let check_mine target =
+    if read_file target <> "mine" then failwith "a file with the name of the cache was changed"
+  in
+  let cached target = Printf.sprintf "The cached %s is incomplete: " target in
+  with_target (fun cache_dir target ->
+      write_file target "mine";
+      refused cache_dir (cached target ^ "it is not a directory");
+      check_mine target);
+  with_target (fun cache_dir target ->
+      write_cifar_archive cache_dir;
+      refused cache_dir "Cannot move the extracted files to "
+        ~check:(fun _ -> write_file target "mine"; Ok ());
+      check_mine target;
+      check_entries cache_dir [ cifar_archive_name; cifar_dir_name ]);
+  let refused_archive cache_dir target =
+    archive_cifar_entry cache_dir;
+    refused cache_dir
+      (Printf.sprintf "The archive %s is incomplete: it is not a directory"
+         (Filename.concat cache_dir cifar_archive_name));
+    if Sys.file_exists target then failwith "an archived non-directory was published"
+  in
+  with_target (fun cache_dir target ->
+      write_file target "mine";
+      refused_archive cache_dir target);
+  if not Sys.win32 then (
+    with_target (fun cache_dir target ->
+        Unix.symlink "." target;
+        refused_archive cache_dir target);
+    with_target (fun cache_dir target ->
+        Unix.symlink "absent" target;
+        refused cache_dir (cached target);
+        if Unix.readlink target <> "absent" then failwith "a dangling symlink was changed");
+    with_target (fun cache_dir target ->
+        Unix.symlink "." target;
+        extract_cifar ~check:accept cache_dir;
+        if Unix.readlink target <> "." then failwith "a linked cache was replaced"))
 
 type 'kind generated = (float, 'kind, c_layout) Genarray.t * (float, 'kind, c_layout) Genarray.t
 
@@ -466,6 +529,7 @@ let () =
       "CIFAR batch ordering", check_cifar_batch_order;
       "interrupted CIFAR extraction", check_cifar_interrupted;
       "existing CIFAR cache", check_cifar_existing_cache; "extraction race", check_extraction_race;
+      "extraction kinds", check_extraction_kinds;
       "Half_moons", check_half_moons;
       "Circles", check_circles; "unseeded generators", check_unseeded;
       "generators in two domains", check_two_domains; "Names", check_names ];

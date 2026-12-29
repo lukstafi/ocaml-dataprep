@@ -17,7 +17,7 @@ val load :
     messages are printed on standard output.
 
     The extracted directory [cifar-10-batches-bin] gets its name only when it holds six batches of
-    10000 records, so an interrupted call does not stop the next one: see
+    10000 records, so an interrupted extraction does not stop the next call: see
     {!Dataset_utils.ensure_extracted_dir}. A directory of that name with a missing batch or one of
     another size, such as version 0.1.0 could leave, is refused and not changed.
 
