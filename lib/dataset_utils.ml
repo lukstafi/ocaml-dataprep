@@ -444,10 +444,20 @@ let ensure_extracted_dir ~url ~archive_path ~target_dir ~check =
 
 let ensure_decompressed_gz ~gz_path ~target_path =
   let target_exists () = regular_file_exists ~role:"Decompression target" target_path in
+  let fail reason =
+    failwith (Printf.sprintf "Cannot decompress %s to %s: %s" gz_path target_path reason)
+  in
+  (* [Sys.file_exists] would also call a file missing that it cannot look up. *)
+  let gz_exists () =
+    match Unix.stat gz_path with
+    | _ -> true
+    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+    | exception Unix.Unix_error (e, _, _) -> fail (Unix.error_message e)
+  in
   if target_exists () then (
     Printf.printf "Found decompressed file %s.\n%!" target_path;
     true)
-  else if Sys.file_exists gz_path then (
+  else if gz_exists () then (
     Printf.printf "Decompressing %s ...\n%!" gz_path;
     match
       with_part_file target_path (fun ~publish _ oc ->
@@ -469,8 +479,7 @@ let ensure_decompressed_gz ~gz_path ~target_path =
         else report_kept target_path;
         true
     | exception Gzip.Error msg -> failwith (Printf.sprintf "Gzip error for %s: %s" gz_path msg)
-    | exception Sys_error msg ->
-        failwith (Printf.sprintf "Cannot decompress %s to %s: %s" gz_path target_path msg))
+    | exception Sys_error msg -> fail msg)
   else (
     Printf.printf "Compressed file %s not found.\n%!" gz_path;
     false)

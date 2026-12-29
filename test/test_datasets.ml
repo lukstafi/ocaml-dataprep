@@ -123,6 +123,17 @@ let check_gzip_unreadable () =
           if Sys.readdir dir <> [| "data.gz" |] then
             failwith "unreadable gzip left an output file"))
 
+let check_gzip_lookup () =
+  if not Sys.win32 then
+    with_temp_dir (fun dir ->
+        let gz_path = Filename.concat dir "data.gz" and target_path = Filename.concat dir "data" in
+        let decompress () = Dataset_utils.ensure_decompressed_gz ~gz_path ~target_path in
+        if decompress () then failwith "a missing gzip was found";
+        Unix.symlink "data.gz" gz_path;
+        Fun.protect ~finally:(fun () -> Unix.unlink gz_path) (fun () ->
+            expect_failure (Printf.sprintf "Cannot decompress %s to %s: " gz_path target_path)
+              decompress))
+
 let check_gzip_symlink () =
   if not Sys.win32 then
     with_temp_dir (fun dir ->
@@ -1072,7 +1083,8 @@ let run_tests () =
   List.iter run
     [ "Mnist", check_mnist; "short IDX headers", check_short_idx_headers;
       "gzip publication", check_gzip_publish; "gzip destination", check_gzip_destination;
-      "unreadable gzip", check_gzip_unreadable; "gzip linked cache", check_gzip_symlink;
+      "unreadable gzip", check_gzip_unreadable; "gzip lookup", check_gzip_lookup;
+      "gzip linked cache", check_gzip_symlink;
       "gzip in progress", with_deadline (check_gzip_in_progress ~taken:false);
       "gzip target taken in progress", with_deadline (check_gzip_in_progress ~taken:true);
       "Cifar10", check_cifar10; "short CIFAR training batch", check_cifar_count "data_batch_5.bin";
