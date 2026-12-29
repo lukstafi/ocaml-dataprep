@@ -13,6 +13,9 @@
 - The system `curl` fallback ignores the user's `.curlrc`. Proxy environment variables still work.
 - The system `curl` fallback no longer has the request headers, such as the Hugging Face token, on
   its command line, where other users of the machine could read them.
+- The system `curl` fallback runs only when libcurl itself fails, such as on a TLS or connection
+  error. An HTTP error, 5xx included, ends the download with that error, and the request headers are
+  not sent a second time.
 - On Windows, the library's own HTTPS downloads use the certificate store of the system. They failed
   before and needed the system `curl`, unless `CURL_CA_BUNDLE` or `SSL_CERT_FILE` named a bundle.
 - Downloads stop when they stall (less than 1000 bytes per second for 60 seconds) instead of after

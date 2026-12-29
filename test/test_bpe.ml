@@ -393,6 +393,10 @@ let test_integration () =
   assert_int_eq ~name:"integration smollm2 vocab_size" ~expected:49152
     ~actual:(Dataprep.Bpe.vocab_size smollm2);
 
+  (* The fallback would hide that the library's own downloads fail. *)
+  assert_int_eq ~name:"integration downloads that needed the system curl" ~expected:0
+    ~actual:(Dataprep.Dataset_utils.For_tests.system_curl_runs ());
+
   (* Gated models — Gemma 3, Qwen 3 *)
   (try
      Printf.printf "  Downloading Gemma 3 tokenizer...\n%!";
