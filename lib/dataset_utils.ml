@@ -91,11 +91,27 @@ let configure_ca h =
   | Some p, _ | None, Some p -> h#set_cainfo p
   | None, None -> ()
 
+(* [lstat] first, so that a dangling symlink is refused instead of being replaced. *)
+let regular_file_exists ~role path =
+  let kind stat =
+    try Some (stat path).Unix.st_kind with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+  in
+  match kind Unix.lstat with
+  | None -> false
+  | Some Unix.S_REG -> true
+  | Some Unix.S_LNK when kind Unix.stat = Some Unix.S_REG -> true
+  | _ -> failwith (Printf.sprintf "%s %s is not a regular file" role path)
+
+(* A transfer slower than this on average for [stall_seconds] has stalled. There is no limit on the
+   total time: it would be a minimal speed that grows with the size of the file. *)
+let stall_bytes_per_second = 1000
+let default_stall_seconds = 60
+
 (* The command-line curl uses the OS certificate store (Schannel on Windows, the system OpenSSL
    configuration elsewhere), so it succeeds where a CA-bundle-less libcurl fails; used as a
    fallback when the bindings' attempt errors. [-f] makes HTTP errors fail the command instead of
    saving the error page. *)
-let system_curl_download ~headers url part_path =
+let system_curl_download ~stall_seconds ~headers url part_path =
   let curl_exe =
     if Sys.win32 then
       let sys32 = "C:\\Windows\\System32\\curl.exe" in
@@ -110,9 +126,13 @@ let system_curl_download ~headers url part_path =
      (CRYPT_E_REVOCATION_OFFLINE); best-effort keeps the chain validation while tolerating an
      offline revocation check, like browsers do. Windows-only flag. *)
   let revoke_args = if Sys.win32 then [ "--ssl-revoke-best-effort" ] else [] in
+  let stall_args =
+    [ "--speed-limit"; string_of_int stall_bytes_per_second;
+      "--speed-time"; string_of_int stall_seconds ]
+  in
   let cmd =
     Filename.quote_command curl_exe
-      ([ "-fL"; "--max-time"; "300"; "-o"; part_path ] @ revoke_args @ hdr_args @ [ url ])
+      ([ "-fL" ] @ stall_args @ [ "-o"; part_path ] @ revoke_args @ hdr_args @ [ url ])
   in
   match Unix.system cmd with
   | Unix.WEXITED 0 -> Ok ()
@@ -120,25 +140,30 @@ let system_curl_download ~headers url part_path =
   | exception exn ->
       Error (Printf.sprintf "system curl fallback: %s" (Printexc.to_string exn))
 
-let download_impl ~headers url dest_path =
+let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_path =
   let dest_dir = Filename.dirname dest_path in
   mkdir_p dest_dir;
   Printf.printf "Attempting to download %s to %s\n%!" (Filename.basename url) dest_path;
-  (* Download to a temporary name and rename on success: a killed process must not leave a
-     partial file that a later [ensure_file] mistakes for a completed download. *)
-  let part_path = dest_path ^ ".part" in
+  let target_exists () = regular_file_exists ~role:"Download target" dest_path in
+  let replace = target_exists () in
+  (* Each writer needs its own sibling file so concurrent calls cannot publish each other's partial
+     output. It is renamed only when complete: a killed process must not leave a partial file that a
+     later [ensure_file] mistakes for a completed download. *)
+  let part_path, oc =
+    Filename.open_temp_file ~temp_dir:dest_dir ~mode:[ Open_binary ] ~perms:0o666 "dataprep-"
+      ".part"
+  in
   let bindings_attempt () =
     let h = new Curl.handle in
     h#set_url url;
     (* Follow redirects *)
     h#set_followlocation true;
-    (* Set a reasonable timeout: 5 minutes *)
-    h#set_timeout 300;
+    h#set_lowspeedlimit stall_bytes_per_second;
+    h#set_lowspeedtime stall_seconds;
     (* Provide a user agent *)
     h#set_useragent "ocaml-dataprep/0.1.0";
     configure_ca h;
     if headers <> [] then h#set_httpheader headers;
-    let oc = open_out_bin part_path in
     let result =
       try
         h#set_writefunction (fun s ->
@@ -146,32 +171,44 @@ let download_impl ~headers url dest_path =
             String.length s);
         h#perform;
         let code = h#get_responsecode in
+        close_out oc;
         if code >= 200 && code < 300 then Ok () else Error (Printf.sprintf "HTTP Error: %d" code)
       with
       | Curl.CurlException (_code, _, msg) -> Error (Printf.sprintf "Curl error: %s" msg)
       | exn -> Error (Printf.sprintf "Download exception: %s" (Printexc.to_string exn))
     in
-    close_out oc;
+    (* Closed before the system curl writes to the file, and before the rename on Windows. *)
+    close_out_noerr oc;
     h#cleanup;
     result
   in
-  let result =
-    match bindings_attempt () with
-    | Ok () -> Ok ()
-    | Error msg -> (
-        Printf.printf "Bindings download failed (%s); retrying with the system curl.\n%!" msg;
-        match system_curl_download ~headers url part_path with
+  Fun.protect
+    ~finally:(fun () ->
+      close_out_noerr oc;
+      try Sys.remove part_path with Sys_error _ -> ())
+    (fun () ->
+      let result =
+        match bindings_attempt () with
         | Ok () -> Ok ()
-        | Error msg2 -> Error (msg ^ "; " ^ msg2))
-  in
-  match result with
-  | Ok () ->
-      Sys.rename part_path dest_path;
-      Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
-  | Error msg ->
-      (* Clean up potentially incomplete file *)
-      (try Sys.remove part_path with Sys_error _ -> ());
-      failwith (Printf.sprintf "Failed to download %s: %s" url msg)
+        | Error msg -> (
+            Printf.printf "Bindings download failed (%s); retrying with the system curl.\n%!" msg;
+            match system_curl_download ~stall_seconds ~headers url part_path with
+            | Ok () -> Ok ()
+            | Error msg2 -> Error (msg ^ "; " ^ msg2))
+      in
+      (match result with
+      | Ok () -> ()
+      | Error msg -> failwith (Printf.sprintf "Failed to download %s: %s" url msg));
+      (* A file that was not there at the start is another process' download, or the user's. *)
+      let taken () = target_exists () && not replace in
+      let keep_other () = Printf.printf "Another process created %s; keeping it.\n%!" dest_path in
+      if taken () then keep_other ()
+      else
+        match Sys.rename part_path dest_path with
+        | () -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
+        | exception Sys_error _ when taken () -> keep_other ()
+        | exception Sys_error msg ->
+            failwith (Printf.sprintf "Cannot move the download to %s: %s" dest_path msg))
 
 let download_file url dest_path = download_impl ~headers:[] url dest_path
 let download_file_with_headers ?(headers = []) url dest_path = download_impl ~headers url dest_path
@@ -199,7 +236,7 @@ let extract_archive ~archive_path ~extract_dir =
             Printf.printf "Extracted archive successfully using tar.exe.\n%!";
             true)
           else (
-            Printf.printf "tar.exe failed, trying alternative methods...\n%!";
+            Printf.printf "tar.exe failed.\n%!";
             false)
         with _ ->
           Printf.printf "tar.exe not available on this Windows system.\n%!";
@@ -298,17 +335,7 @@ let ensure_extracted_dir ~url ~archive_path ~target_dir ~check =
                    reason))))
 
 let ensure_decompressed_gz ~gz_path ~target_path =
-  let target_kind stat =
-    try Some (stat target_path).Unix.st_kind
-    with Unix.Unix_error (Unix.ENOENT, _, _) -> None
-  in
-  let target_exists () =
-    match target_kind Unix.lstat with
-    | None -> false
-    | Some Unix.S_REG -> true
-    | Some Unix.S_LNK when target_kind Unix.stat = Some Unix.S_REG -> true
-    | _ -> failwith (Printf.sprintf "Decompression target %s is not a regular file" target_path)
-  in
+  let target_exists () = regular_file_exists ~role:"Decompression target" target_path in
   if target_exists () then (
     Printf.printf "Found decompressed file %s.\n%!" target_path;
     true)
@@ -354,3 +381,8 @@ let parse_int_cell ~context s =
   try int_of_string s
   with Failure _ | Invalid_argument _ ->
     failwith (Printf.sprintf "Failed to parse int '%s' (%s)" s (context ()))
+
+module For_tests = struct
+  let download_file ~stall_seconds url dest_path =
+    download_impl ~stall_seconds ~headers:[] url dest_path
+end

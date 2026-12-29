@@ -23,12 +23,31 @@ val mkdir_p : string -> unit
 val download_file : string -> string -> unit
 (** [download_file url dest_path] downloads [url] to [dest_path], creating its parent directories.
 
-    The data is written to [dest_path ^ ".part"] and renamed once complete, so an interrupted
-    download never leaves a partial [dest_path]. The [CURL_CA_BUNDLE] and [SSL_CERT_FILE]
-    environment variables are honored when they name an existing certificate bundle, and if libcurl
-    fails the system [curl] command is tried.
+    Each call writes to a temporary file of its own beside [dest_path] and renames it once complete,
+    so neither an interrupted nor a concurrent download leaves a partial [dest_path]. A process
+    killed during the download may leave its temporary file [dataprep-*.part], which later calls
+    ignore.
 
-    @raise Failure if both attempts fail. *)
+    The [CURL_CA_BUNDLE] and [SSL_CERT_FILE] environment variables are honored when they name an
+    existing certificate bundle, and if libcurl fails the system [curl] command starts again from
+    the beginning. Either attempt stops when it receives less than 1000 bytes per second on average
+    for 60 seconds. This is far below any usable connection and outlasts a short interruption, so a
+    slow but steady server is not cut off: there is no limit on the total time. A connection that
+    does not open is given up after curl's default of 5 minutes.
+
+    What has the name [dest_path] when the call starts decides what happens to it:
+    - Nothing: the download takes the name. If a regular file, or a symlink to one, has appeared
+      there by the end, it is kept, the download is discarded and the call succeeds: of two processes
+      that download the same file, the second uses the file of the first. The look is just before the
+      rename; a file that appears between the two may be replaced.
+    - A regular file, or a symlink to one: the complete download replaces the file, or the symlink
+      and not the file behind it. On Windows this fails, and changes nothing, while another process
+      has the file open.
+    - Anything else, such as a directory, a dangling symlink, a FIFO or a device: it is refused and
+      left as it is, also when it appears during the download.
+
+    @raise Failure
+      if both attempts fail, [dest_path] is refused, or the download cannot be renamed to it. *)
 
 val download_file_with_headers : ?headers:string list -> string -> string -> unit
 (** Like {!download_file}, sending the additional HTTP [headers], for instance
@@ -105,3 +124,8 @@ val parse_int_cell : context:(unit -> string) -> string -> int
 
     @param context called on failure only, to describe where [s] came from.
     @raise Failure if [s] is not an integer, with a message that includes [context ()]. *)
+
+module For_tests : sig
+  val download_file : stall_seconds:int -> string -> string -> unit
+end
+(** {!download_file} with another time to wait for a stalled transfer. *)
