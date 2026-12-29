@@ -24,6 +24,13 @@
 - Gzip decompression refuses dangling symlinks and destinations that resolve to non-regular files.
 - On Windows, gzip decompression no longer fails when another process publishes the same file at the
   same moment and has it open.
+- `Dataset_utils.ensure_decompressed_gz` raises `Failure` instead of `Sys_error` or
+  `Unix.Unix_error` when it cannot read the gzip file, or cannot look up, write or rename the
+  decompressed one. It no longer reports that it decompressed a file when it kept the one of another
+  process.
+- `Bpe.load` reads `tokenizer.json` files whose merges are pairs instead of strings, such as the one
+  of Qwen 3. It refused them before.
+- The user agent of downloads is `ocaml-dataprep`, without a version.
 - Add `Mnist.For_tests` and `Cifar10.For_tests` entry points for parsing local fixtures.
 - Bound the noise added to each `Half_moons` coordinate by `noise_range`. With positive noise,
   `Half_moons` generates different data for the same seed.

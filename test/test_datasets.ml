@@ -105,7 +105,34 @@ let check_gzip_destination () =
   with_temp_dir (fun dir ->
       expect_failure ("Decompression target " ^ dir ^ " is not a regular file") (fun () ->
           Dataset_utils.ensure_decompressed_gz ~gz_path:(Filename.concat dir "absent.gz")
-            ~target_path:dir))
+            ~target_path:dir);
+      with_fixture dir Bytes.empty (fun file ->
+          (* Which call fails first, and so the message, depends on the platform. *)
+          expect_failure "" (fun () ->
+              Dataset_utils.ensure_decompressed_gz ~gz_path:file
+                ~target_path:(Filename.concat file "data"))))
+
+(* A directory: unlike a file without read permission, root cannot read it either. *)
+let check_gzip_unreadable () =
+  with_temp_dir (fun dir ->
+      let gz_path = Filename.concat dir "data.gz" and target_path = Filename.concat dir "data" in
+      Unix.mkdir gz_path 0o755;
+      Fun.protect ~finally:(fun () -> Unix.rmdir gz_path) (fun () ->
+          expect_failure (Printf.sprintf "Cannot decompress %s to %s: " gz_path target_path)
+            (fun () -> Dataset_utils.ensure_decompressed_gz ~gz_path ~target_path);
+          if Sys.readdir dir <> [| "data.gz" |] then
+            failwith "unreadable gzip left an output file"))
+
+let check_gzip_lookup () =
+  if not Sys.win32 then
+    with_temp_dir (fun dir ->
+        let gz_path = Filename.concat dir "data.gz" and target_path = Filename.concat dir "data" in
+        let decompress () = Dataset_utils.ensure_decompressed_gz ~gz_path ~target_path in
+        if decompress () then failwith "a missing gzip was found";
+        Unix.symlink "data.gz" gz_path;
+        Fun.protect ~finally:(fun () -> Unix.unlink gz_path) (fun () ->
+            expect_failure (Printf.sprintf "Cannot decompress %s to %s: " gz_path target_path)
+              decompress))
 
 let check_gzip_symlink () =
   if not Sys.win32 then
@@ -401,8 +428,22 @@ let with_download_dir f =
   let dir = Filename.temp_dir "dataprep-" "" in
   Fun.protect ~finally:(fun () -> remove_tree dir) (fun () -> f dir)
 
-(* A gzip file that is a FIFO holds the decompression in the middle, after it wrote some output. *)
-let check_gzip_in_progress () =
+let capture_stdout f =
+  let path, output = Filename.open_temp_file "dataprep-" ".log" in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      flush stdout;
+      let saved = Unix.dup ~cloexec:true Unix.stdout in
+      Unix.dup2 (Unix.descr_of_out_channel output) Unix.stdout;
+      close_out output;
+      Fun.protect f ~finally:(fun () ->
+          flush stdout;
+          Unix.dup2 saved Unix.stdout;
+          Unix.close saved);
+      read_file path)
+
+(* A gzip file that is a FIFO holds the decompression in the middle, after it wrote some output.
+   With [taken], another process publishes the target at that moment. *)
+let check_gzip_in_progress ~taken () =
   if not Sys.win32 then
     with_download_dir (fun dir ->
         let gz_path = Filename.concat dir "data.gz" and target_path = Filename.concat dir "data" in
@@ -420,23 +461,32 @@ let check_gzip_in_progress () =
           result := try Ok (Dataset_utils.ensure_decompressed_gz ~gz_path ~target_path)
                     with exn -> Error exn
         in
-        let thread = Thread.create decompress () in
         let outputs () = List.filter (( <> ) "data.gz") (sorted_entries dir) in
         let written name = (Unix.stat (Filename.concat dir name)).Unix.st_size > 0 in
         let half = String.length gzip / 2 in
-        Fun.protect ~finally:(fun () -> Thread.join thread) (fun () ->
-            Out_channel.with_open_bin gz_path (fun fifo ->
-                Out_channel.output_substring fifo gzip 0 half;
-                Out_channel.flush fifo;
-                while not (List.exists written (outputs ())) do Thread.delay 0.01 done;
-                if Sys.file_exists target_path then
-                  failwith "the target has its name before the decompression is complete";
-                Out_channel.output_substring fifo gzip half (String.length gzip - half)));
+        let run () =
+          let thread = Thread.create decompress () in
+          Fun.protect ~finally:(fun () -> Thread.join thread) (fun () ->
+              Out_channel.with_open_bin gz_path (fun fifo ->
+                  Out_channel.output_substring fifo gzip 0 half;
+                  Out_channel.flush fifo;
+                  while not (List.exists written (outputs ())) do Thread.delay 0.01 done;
+                  if Sys.file_exists target_path then
+                    failwith "the target has its name before the decompression is complete";
+                  if taken then write_file target_path "theirs";
+                  Out_channel.output_substring fifo gzip half (String.length gzip - half)))
+        in
+        let printed = String.split_on_char '\n' (capture_stdout run) in
         (match !result with
         | Ok true -> ()
         | Ok false -> failwith "the gzip input was not found"
         | Error exn -> raise exn);
-        if read_file target_path <> contents then failwith "incorrect decompressed bytes";
+        if read_file target_path <> if taken then "theirs" else contents then
+          failwith "incorrect contents of the target";
+        let reported line = List.mem line printed in
+        if reported (Printf.sprintf "Decompressed to %s." target_path) = taken
+           || reported (Printf.sprintf "%s already exists; keeping it." target_path) <> taken
+        then failwith "wrong report of whose file the target is";
         check_entries dir [ "data"; "data.gz" ])
 
 let send socket s =
@@ -1033,8 +1083,10 @@ let run_tests () =
   List.iter run
     [ "Mnist", check_mnist; "short IDX headers", check_short_idx_headers;
       "gzip publication", check_gzip_publish; "gzip destination", check_gzip_destination;
+      "unreadable gzip", check_gzip_unreadable; "gzip lookup", check_gzip_lookup;
       "gzip linked cache", check_gzip_symlink;
-      "gzip in progress", with_deadline check_gzip_in_progress;
+      "gzip in progress", with_deadline (check_gzip_in_progress ~taken:false);
+      "gzip target taken in progress", with_deadline (check_gzip_in_progress ~taken:true);
       "Cifar10", check_cifar10; "short CIFAR training batch", check_cifar_count "data_batch_5.bin";
       "short CIFAR test batch", check_cifar_count "test_batch.bin";
       "CIFAR batch ordering", check_cifar_batch_order;

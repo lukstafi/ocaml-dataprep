@@ -12,7 +12,7 @@ val load : string -> t
 
 val from_pretrained : ?auth_token:string -> string -> t
 (** [from_pretrained ?auth_token model_id] is the tokenizer of the Hugging Face model [model_id],
-    for instance ["openai-community/gpt2"], ["HuggingFaceTB/SmolLM2-135M"] or ["google/gemma-3-1b"].
+    for instance ["openai-community/gpt2"], ["HuggingFaceTB/SmolLM2-135M"] or ["Qwen/Qwen3-0.6B"].
 
     Its [tokenizer.json] is downloaded on first use into
     [Dataset_utils.get_cache_dir "tokenizers"]; later calls read the cached copy.
