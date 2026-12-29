@@ -245,6 +245,43 @@ let check_circles () =
   check (Circles.generate ~config ~len () : float64_elt generated);
   check (Circles.generate_single_prec ~config ~len () : float32_elt generated)
 
+let check_unseeded () =
+  let moons seed len = ignore (Half_moons.generate ~config:{ noise_range = 0.1; seed } ~len ()) in
+  let circles seed len = Circles.generate ~config:{ Circles.Config.default with seed } ~len () in
+  moons (Some 5) 2;
+  let expected = circles None 4 in
+  moons (Some 5) 1;
+  moons None 1;
+  if circles None 4 <> expected then
+    failwith "unseeded calls must continue from the last Half_moons call";
+  let images, _ = circles (Some 5) 4 in
+  ignore (circles (Some 5) 2);
+  let continued, _ = circles None 2 in
+  if continued <> Genarray.sub_left images 2 2 then
+    failwith "unseeded calls must continue from the last Circles call"
+
+(* The overlap depends on timing, so this can miss a shared state but cannot fail without one.
+   test_rand interleaves two seeded calls draw by draw. *)
+let check_two_domains () =
+  let moons () =
+    Half_moons.generate ~config:{ noise_range = 0.1; seed = Some 5 } ~len:10_000 ()
+  in
+  let circles () =
+    Circles.generate ~config:{ Circles.Config.default with seed = Some 0 } ~len:200 ()
+  in
+  let ready = Atomic.make 0 in
+  let repeats generate expected () =
+    Atomic.incr ready;
+    while Atomic.get ready < 2 do Domain.cpu_relax () done;
+    List.for_all (fun _ -> generate () = expected) (List.init 20 Fun.id)
+  in
+  let expected_moons = moons () and expected_circles = circles () in
+  let other = Domain.spawn (repeats circles expected_circles) in
+  let same_moons = repeats moons expected_moons () in
+  let same_circles = Domain.join other in
+  if not (same_moons && same_circles) then
+    failwith "a seeded call depends on a call in another domain"
+
 let check_names () =
   with_temp_dir (fun dir ->
       (* The parent is private too, so ../data/names.txt cannot satisfy the lookup. *)
@@ -305,7 +342,8 @@ let () =
       "Cifar10", check_cifar10; "short CIFAR training batch", check_cifar_count "data_batch_5.bin";
       "short CIFAR test batch", check_cifar_count "test_batch.bin";
       "CIFAR batch ordering", check_cifar_batch_order; "Half_moons", check_half_moons;
-      "Circles", check_circles; "Names", check_names ];
+      "Circles", check_circles; "unseeded generators", check_unseeded;
+      "generators in two domains", check_two_domains; "Names", check_names ];
   if Sys.getenv_opt "RUN_INTEGRATION_TESTS" = Some "1" then
     List.iter
       (fun (name, check) ->

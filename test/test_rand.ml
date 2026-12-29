@@ -31,6 +31,27 @@ let check_wrapped_seed () =
     if int_draws alias 32 <> int_draws (-1) 32 then
       failwith "the 32-bit alias of seed -1 must give the same sequence")
 
+let check_interleaved () =
+  let count = 32 in
+  let draws_5 = ref [] and draws_0 = ref [] in
+  Random.with_seed (Some 5) (fun state_5 ->
+      Random.with_seed (Some 0) (fun state_0 ->
+          for _ = 1 to count do
+            draws_5 := Random.State.int state_5 10000 :: !draws_5;
+            draws_0 := Random.State.int state_0 10000 :: !draws_0
+          done));
+  if List.rev !draws_5 <> int_draws 5 count || List.rev !draws_0 <> int_draws 0 count then
+    failwith "interleaved seeded calls must draw what each draws alone"
+
+let check_shared_continues () =
+  let draw state = Random.State.int state 10000 in
+  let first = Random.with_seed (Some 5) draw in
+  let second = Random.with_seed None draw in
+  (try Random.with_seed (Some 0) (fun state -> ignore (draw state); raise Exit) with Exit -> ());
+  let after_exception = Random.int 10000 in
+  if [ first; second ] <> int_draws 5 2 || after_exception <> List.nth (int_draws 0 2) 1 then
+    failwith "unseeded draws must continue from the last seeded call"
+
 let check_char () =
   Random.init 5;
   for _ = 1 to 10_000 do
@@ -85,5 +106,7 @@ let () =
     [ "float_range", check_float_range 5 100_000;
       "float_range with seed -1", check_float_range (-1) 32;
       "wrapped seed", check_wrapped_seed; "integer sequences", check_int_sequences;
+      "interleaved seeded calls", check_interleaved;
+      "shared state", check_shared_continues;
       "char", check_char; "int", check_int; "Half_moons", check_half_moons ];
   if !failed then exit 1

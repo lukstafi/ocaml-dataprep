@@ -8,9 +8,14 @@ module Config : sig
     min_radius : int;  (** Smallest circle radius, inclusive. *)
     max_circles : int;  (** Each image holds between 1 and [max_circles] circles. *)
     seed : int option;
-        (** If given, the random generator is reseeded first, making the result reproducible.
-            Otherwise generation continues from the current state of the generator, which
-            {!Half_moons} shares. *)
+        (** If given, the call draws from a generator of its own started from this seed, so the
+            result is reproducible, also when other calls run at the same time.
+
+            Otherwise the call draws from a generator shared with {!Half_moons}, which continues
+            from where the last call to finish, seeded or not, left it. The result then depends
+            on the calls before it and, when other calls run at the same time, on timing:
+            unseeded calls divide the shared draws among themselves, and a seeded call moves the
+            shared generator when it finishes. *)
   }
 
   val default : t

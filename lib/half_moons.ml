@@ -25,10 +25,8 @@ module Random = Rand.Random_for_tests
       - labels is a bigarray of shape [len*2; 1] (batch_axis, output_axis)
       - First moon has label 1.0, second moon has label -1.0 *)
 let generate_with_kind kind ?(config = Config.default) ~len () =
-  (* Initialize random seed if specified *)
-  (match config.seed with Some seed -> Random.init seed | None -> ());
-
-  let noise () = Random.float_range ~-.(config.noise_range) config.noise_range in
+  Random.with_seed config.seed @@ fun state ->
+  let noise () = Random.State.float_range state ~-.(config.noise_range) config.noise_range in
   let total_samples = len * 2 in
 
   (* Create bigarrays with batch axis first, then output axis *)
