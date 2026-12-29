@@ -108,8 +108,10 @@ val ensure_extracted_dir :
 val ensure_decompressed_gz : gz_path:string -> target_path:string -> bool
 (** [ensure_decompressed_gz ~gz_path ~target_path] decompresses the gzip file [gz_path] to
     a temporary sibling of [target_path] and renames it after successful decompression.
-    An existing regular [target_path] or symlink to a regular file is reused. A process killed
-    during decompression may leave a temporary file, which later calls ignore.
+    An existing regular [target_path] or symlink to a regular file is reused. So is one that another
+    process creates during the decompression: it is looked for just before the rename, and again if
+    the rename fails. A file that appears between the look and the rename may be replaced. A process
+    killed during decompression may leave a temporary file, which later calls ignore.
 
     @return [false] if neither file exists, [true] otherwise.
     @raise Failure if [gz_path] is not valid gzip data or [target_path] is a dangling symlink or

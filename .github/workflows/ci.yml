@@ -2,12 +2,14 @@ name: ci
 
 # Two tiers (lukstafi/ocaml-dataprep#6):
 # - hermetic: every push to main and every pull request. test_bpe's offline tests run against
-#   test/fixtures, and test_datasets exercises local parsers, generators and the names data site.
-#   The cached-reference tests skip because nothing fills the cache here. Download tests are off
-#   so these checks can run during an outage of a dataset host.
+#   test/fixtures, test_rand checks the random number generator, and test_datasets exercises local
+#   parsers, generators, the names data site, and downloads from a server on the loopback interface.
+#   The cached-reference tests skip because nothing fills the cache here. Downloads from other hosts
+#   are off so these checks can run during an outage of a dataset host.
 # - integration: weekly and on demand. RUN_INTEGRATION_TESTS=1 tests the downloads for
 #   Hugging Face tokenizers, MNIST and CIFAR-10. A second run exercises the cached GPT-2 / SmolLM2
-#   reference ids. Windows runs only here, where the curl-fallback download path matters.
+#   reference ids. Windows runs only here. Its HTTPS downloads take the certificates from the store
+#   of the system, which the loopback tests, being plain HTTP, do not cover.
 
 on:
   push:
@@ -72,9 +74,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq
       - run: opam install . --deps-only --with-test
-      # The site lookup uses the workspace installation, including inside the test sandbox.
       # Quote Dune aliases so PowerShell passes them as literal arguments.
-      - run: opam exec -- dune build '@install'
       - name: Integration tests (download tokenizers and datasets)
         run: opam exec -- dune build '@runtest'
         env:

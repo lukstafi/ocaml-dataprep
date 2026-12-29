@@ -2,7 +2,6 @@
 open Bigarray
 open Dataset_utils
 
-(* Config remains the same *)
 module Config = struct
   type t = {
     name : string;
@@ -44,7 +43,6 @@ module Config = struct
     }
 end
 
-(* IDX parsing logic remains specific and local *)
 let read_int32_be s pos =
   let b1 = Char.code s.[pos] in
   let b2 = Char.code s.[pos + 1] in
@@ -121,7 +119,6 @@ let read_idx_file ~header_size ~read_header ~create_array ~populate_array ~expec
   populate_array arr s header_size total_items;
   arr
 
-(* read_images and read_labels remain largely the same, just use the config passed in *)
 let read_images config filename =
   let read_header s =
     let num_images = read_int32_be s 4 in

@@ -124,6 +124,15 @@ let with_part_file path f =
       if not !published then try Sys.remove part_path with Sys_error _ -> ())
     (fun () -> f ~publish part_path oc)
 
+(* Calls [publish] of {!with_part_file} unless the target exists, and returns whether it did. On
+   Windows, the rename fails when another process has just published the file and has it open. *)
+let publish_unless_exists ~target_exists publish =
+  (not (target_exists ()))
+  &&
+  match publish () with
+  | () -> true
+  | exception Sys_error _ when target_exists () -> false
+
 (* A transfer slower than this on average for [stall_seconds] has stalled. There is no limit on the
    total time: it would be a minimal speed that grows with the size of the file. *)
 let stall_bytes_per_second = 1000
@@ -256,13 +265,11 @@ let download_impl ?(stall_seconds = default_stall_seconds) ~headers url dest_pat
         (match result with
         | Ok () -> ()
         | Error msg -> failwith (Printf.sprintf "Failed to download %s: %s" url msg));
-        if target_exists () then keep_existing ()
-        else
-          match publish () with
-          | () -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
-          | exception Sys_error _ when target_exists () -> keep_existing ()
-          | exception Sys_error msg ->
-              failwith (Printf.sprintf "Cannot move the download to %s: %s" dest_path msg))
+        match publish_unless_exists ~target_exists publish with
+        | true -> Printf.printf "Downloaded %s successfully.\n%!" (Filename.basename dest_path)
+        | false -> keep_existing ()
+        | exception Sys_error msg ->
+            failwith (Printf.sprintf "Cannot move the download to %s: %s" dest_path msg))
 
 let download_file url dest_path = download_impl ~headers:[] url dest_path
 let download_file_with_headers ?(headers = []) url dest_path = download_impl ~headers url dest_path
@@ -408,7 +415,7 @@ let ensure_decompressed_gz ~gz_path ~target_path =
               in
               loop ());
           close_out oc;
-          if not (target_exists ()) then publish ());
+          ignore (publish_unless_exists ~target_exists publish));
       Printf.printf "Decompressed to %s.\n%!" target_path;
       true
     with Gzip.Error msg -> failwith (Printf.sprintf "Gzip error for %s: %s" gz_path msg))

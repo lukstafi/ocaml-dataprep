@@ -19,6 +19,8 @@
   5 minutes in total, so a large file from a slow server now arrives.
 - Downloads refuse dangling symlinks and destinations that resolve to non-regular files.
 - Gzip decompression refuses dangling symlinks and destinations that resolve to non-regular files.
+- On Windows, gzip decompression no longer fails when another process publishes the same file at the
+  same moment and has it open.
 - Add `Mnist.For_tests` and `Cifar10.For_tests` entry points for parsing local fixtures.
 - Bound the noise added to each `Half_moons` coordinate by `noise_range`. With positive noise,
   `Half_moons` generates different data for the same seed.

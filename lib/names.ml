@@ -15,17 +15,9 @@ let read_names () =
     match find_file data_locations with
     | Some path -> path
     | None ->
-        (* Fallback for testing: try to find the file in common locations *)
-        let fallback_paths =
-          [
-            names_file;
-            (* current directory *)
-            "../data/names.txt";
-            (* from lib/ *)
-            "data/names.txt";
-            (* from project root *)
-          ]
-        in
+        (* Without an installed file, a program started inside the source tree finds the copy there:
+           from data/, from a directory beside it such as lib/, and from the root. *)
+        let fallback_paths = [ names_file; "../data/names.txt"; "data/names.txt" ] in
         let rec try_fallbacks = function
           | [] ->
               failwith

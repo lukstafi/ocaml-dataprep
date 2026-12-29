@@ -54,22 +54,3 @@ module Random_for_tests = struct
         (* Unseeded draws have always continued from the last seeded call, also a failed one. *)
         Fun.protect ~finally:(fun () -> Atomic.set shared (Atomic.get state)) (fun () -> f state)
 end
-
-module Random_for_dummy_tests : Random = struct
-  let rand = ref (1l : Int32.t)
-
-  let rand_int32 () =
-    let open Int32 in
-    rand := add !rand 1l;
-    if equal !rand 10000l then rand := 1l;
-    !rand
-
-  let init seed = rand := Int32.(add (of_int seed) 1l)
-
-  let float_range low high =
-    let raw = Int32.(to_float @@ rand_int32 ()) in
-    (raw /. 10000. *. (high -. low)) +. low
-
-  let char () = Char.chr @@ Int32.(to_int @@ rem (rand_int32 ()) 256l)
-  let int high = Int32.(to_int @@ rem (rand_int32 ()) @@ of_int high)
-end
