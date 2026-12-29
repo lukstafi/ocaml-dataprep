@@ -408,7 +408,10 @@ let ensure_decompressed_gz ~gz_path ~target_path =
               in
               loop ());
           close_out oc;
-          if not (target_exists ()) then publish ());
+          (* On Windows, the rename fails when another process has just published the file and has it
+             open. *)
+          if not (target_exists ()) then
+            try publish () with Sys_error _ when target_exists () -> ());
       Printf.printf "Decompressed to %s.\n%!" target_path;
       true
     with Gzip.Error msg -> failwith (Printf.sprintf "Gzip error for %s: %s" gz_path msg))

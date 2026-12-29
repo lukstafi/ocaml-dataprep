@@ -401,6 +401,44 @@ let with_download_dir f =
   let dir = Filename.temp_dir "dataprep-" "" in
   Fun.protect ~finally:(fun () -> remove_tree dir) (fun () -> f dir)
 
+(* A gzip file that is a FIFO holds the decompression in the middle, after it wrote some output. *)
+let check_gzip_in_progress () =
+  if not Sys.win32 then
+    with_download_dir (fun dir ->
+        let gz_path = Filename.concat dir "data.gz" and target_path = Filename.concat dir "data" in
+        (* It does not compress, so half of it is more than all buffers on the way can hold back. *)
+        let random = Random.State.make [| 0 |] in
+        let contents = String.init 400_000 (fun _ -> Char.chr (Random.State.int random 256)) in
+        let oc = Gzip.open_out gz_path in
+        Gzip.output_substring oc contents 0 (String.length contents);
+        Gzip.close_out oc;
+        let gzip = read_file gz_path in
+        Sys.remove gz_path;
+        Unix.mkfifo gz_path 0o600;
+        let result = ref (Error Exit) in
+        let decompress () =
+          result := try Ok (Dataset_utils.ensure_decompressed_gz ~gz_path ~target_path)
+                    with exn -> Error exn
+        in
+        let thread = Thread.create decompress () in
+        let outputs () = List.filter (( <> ) "data.gz") (sorted_entries dir) in
+        let written name = (Unix.stat (Filename.concat dir name)).Unix.st_size > 0 in
+        let half = String.length gzip / 2 in
+        Fun.protect ~finally:(fun () -> Thread.join thread) (fun () ->
+            Out_channel.with_open_bin gz_path (fun fifo ->
+                Out_channel.output_substring fifo gzip 0 half;
+                Out_channel.flush fifo;
+                while not (List.exists written (outputs ())) do Thread.delay 0.01 done;
+                if Sys.file_exists target_path then
+                  failwith "the target has its name before the decompression is complete";
+                Out_channel.output_substring fifo gzip half (String.length gzip - half)));
+        (match !result with
+        | Ok true -> ()
+        | Ok false -> failwith "the gzip input was not found"
+        | Error exn -> raise exn);
+        if read_file target_path <> contents then failwith "incorrect decompressed bytes";
+        check_entries dir [ "data"; "data.gz" ])
+
 let send socket s =
   let rec loop pos =
     if pos < String.length s then
@@ -750,13 +788,13 @@ let check_reused_part_name () =
         check_contents "reused temporary name" dest_path download.contents;
         check_contents "temporary file of another writer" part_path "other")
 
-(* A download that never stops must not hold a CI job until its timeout. *)
+(* A download or a decompression that never stops must not hold a CI job until its timeout. *)
 let with_deadline check () =
   let finished = Atomic.make false in
   let watch () =
     Thread.delay 120.;
     if not (Atomic.get finished) then (
-      prerr_endline "\nFAIL downloads: no end after 120 seconds";
+      prerr_endline "\nFAIL: a check did not end after 120 seconds";
       Unix._exit 1)
   in
   ignore (Thread.create watch ());
@@ -895,6 +933,7 @@ let run_tests () =
     [ "Mnist", check_mnist; "short IDX headers", check_short_idx_headers;
       "gzip publication", check_gzip_publish; "gzip destination", check_gzip_destination;
       "gzip linked cache", check_gzip_symlink;
+      "gzip in progress", with_deadline check_gzip_in_progress;
       "Cifar10", check_cifar10; "short CIFAR training batch", check_cifar_count "data_batch_5.bin";
       "short CIFAR test batch", check_cifar_count "test_batch.bin";
       "CIFAR batch ordering", check_cifar_batch_order;
