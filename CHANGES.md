@@ -1,15 +1,16 @@
-## 0.1.2 (unreleased)
+## 0.1.2 (2026-12-30)
 
-- `Bpe.from_pretrained` sends no `Authorization` header when the token is the empty string. The token
-  is `~auth_token` if given, otherwise `HF_TOKEN`. It sent the header without a token before.
+- On Windows, extraction works with GNU tar, such as the one of Git for Windows or MSYS. With it,
+  0.1.1 fails to unpack into the default cache: GNU tar misread an absolute path, and a directory
+  whose name starts with a letter such as `t` or `n`. The message suggested that the archive was
+  damaged.
 - What a killed download, extraction or decompression leaves in the cache, `dataprep-*.part`, is
   removed by the next one that writes to the same directory. The files of a living process are not
   touched: it holds a lock. Machines that share a cache over a network file system that does not
   share locks must have distinct host names. What version 0.1.1 or older left has no lock and stays;
   delete it by hand when no process is writing.
-- On Windows, extraction works with GNU tar, such as the one of Git for Windows. It failed for an
-  absolute path, and below a directory whose name starts with a letter such as `t` or `n`, and the
-  message suggested that the archive was damaged.
+- `Bpe.from_pretrained` sends no `Authorization` header when the token is the empty string. The token
+  is `~auth_token` if given, otherwise `HF_TOKEN`. It sent the header without a token before.
 
 ## 0.1.1 (2026-12-29)
 
