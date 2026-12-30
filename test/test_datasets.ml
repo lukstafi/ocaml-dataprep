@@ -1021,6 +1021,42 @@ let check_killed_extraction () =
       check_cifar_records (load_cifar dir);
       check_entries dir [ cifar_archive_name; cifar_dir_name ])
 
+(* Windows has a tar of its own, and Git for Windows brings GNU tar. The order of [PATH] decides
+   which one runs. *)
+let with_each_tar f =
+  if not Sys.win32 then f ()
+  else
+    let path = Sys.getenv "PATH" in
+    let with_tar_of dir version =
+      if not (Sys.file_exists (Filename.concat dir "tar.exe")) then
+        Printf.printf "SKIP extraction with %s: not in %s\n%!" version dir
+      else (
+        Unix.putenv "PATH" (dir ^ ";" ^ path);
+        Fun.protect ~finally:(fun () -> Unix.putenv "PATH" path) (fun () ->
+            let ic = Unix.open_process_in "tar.exe --version" in
+            let printed = In_channel.input_all ic in
+            ignore (Unix.close_process_in ic);
+            if not (contains ~sub:version printed) then
+              failwith (Printf.sprintf "expected %s, got %s" version printed);
+            f ();
+            Printf.printf "PASS extraction with %s\n%!" version))
+    in
+    with_tar_of (Filename.concat (Sys.getenv "SystemRoot") "System32") "bsdtar";
+    with_tar_of "C:\\Program Files\\Git\\usr\\bin" "GNU tar"
+
+(* After a backslash, GNU tar reads the first letters of these names as a tab and a line break. *)
+let check_extraction_path ~absolute () =
+  with_each_tar (fun () ->
+      with_cifar_cache_dir (fun parent ->
+          write_cifar_archive parent;
+          let below = Filename.concat (Filename.concat parent "tests") "nina" in
+          let dir = if absolute then Filename.concat (Sys.getcwd ()) below else below in
+          Dataset_utils.mkdir_p dir;
+          Sys.rename (Filename.concat parent cifar_archive_name)
+            (Filename.concat dir cifar_archive_name);
+          check_cifar_records (load_cifar dir);
+          check_entries dir [ cifar_archive_name; cifar_dir_name ]))
+
 (* Nothing holds a lock here, so only what the entries are can protect them. *)
 let check_unknown_leftovers () =
   with_cache_dir (fun dir ->
@@ -1274,6 +1310,8 @@ let run_tests () =
       "token of a tokenizer download", with_deadline check_tokenizer_token;
       "full disk", with_deadline check_full_disk;
       "download destination", with_deadline check_download_destination;
+      "extraction below a relative path", check_extraction_path ~absolute:false;
+      "extraction below an absolute path", check_extraction_path ~absolute:true;
       "leftover of a killed download", with_deadline check_killed_download;
       "leftover of a killed extraction", with_deadline check_killed_extraction;
       "leftover of a killed fork", with_deadline check_killed_fork;
