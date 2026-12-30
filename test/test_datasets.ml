@@ -826,6 +826,38 @@ let check_final_errors () =
           if check ~url_of_server "proxy" "HTTP Error: 403 from the proxy" refuse <> 1 then
             failwith "proxy: expected one request"))
 
+(* The server refuses each request, so that no tokenizer is needed. *)
+let check_tokenizer_token () =
+  with_download_dir (fun cache_dir ->
+      let check what ~variable ?auth_token expected =
+        let requests = ref [] in
+        let refuse request socket =
+          requests := request :: !requests;
+          send_header ~status:401 socket 0
+        in
+        let server = serve_requests [ refuse ] in
+        Unix.putenv "HF_TOKEN" variable;
+        expect_failure "Failed to download " (fun () ->
+            Bpe.For_tests.from_pretrained ~server ~cache_dir ?auth_token "made-up/model");
+        let is_authorization line =
+          String.starts_with ~prefix:"authorization:" (String.lowercase_ascii line)
+        in
+        match !requests with
+        | [ request ] ->
+            let lines = String.split_on_char '\n' request |> List.filter is_authorization in
+            let expected =
+              Option.to_list (Option.map (Printf.sprintf "Authorization: Bearer %s\r") expected)
+            in
+            if lines <> expected then failwith (what ^ ": wrong Authorization header")
+        | _ -> failwith (what ^ ": expected one request")
+      in
+      let previous = Option.value (Sys.getenv_opt "HF_TOKEN") ~default:"" in
+      Fun.protect ~finally:(fun () -> Unix.putenv "HF_TOKEN" previous) (fun () ->
+          check "empty variable" ~variable:"" None;
+          check "variable" ~variable:made_up_token (Some made_up_token);
+          check "empty argument" ~variable:made_up_token ~auth_token:"" None;
+          check "argument" ~variable:"" ~auth_token:made_up_token (Some made_up_token)))
+
 (* The limit on the size of a file stands for a full disk. It would also hold for the output of the
    download, if that were a file. *)
 let check_full_disk () =
@@ -1099,6 +1131,7 @@ let run_tests () =
       "stalled server", with_deadline check_stalled_server;
       "header of the system curl", with_deadline check_header_of_system_curl;
       "errors without a fallback", with_deadline check_final_errors;
+      "token of a tokenizer download", with_deadline check_tokenizer_token;
       "full disk", with_deadline check_full_disk;
       "download destination", with_deadline check_download_destination;
       "reused temporary name", with_deadline check_reused_part_name;
