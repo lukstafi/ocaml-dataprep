@@ -1,7 +1,7 @@
 ## 0.1.2 (unreleased)
 
-- `Bpe.from_pretrained` sends no token when `HF_TOKEN` or `~auth_token` is the empty string. It sent
-  an `Authorization` header without a token before.
+- `Bpe.from_pretrained` sends no `Authorization` header when the token is the empty string. The token
+  is `~auth_token` if given, otherwise `HF_TOKEN`. It sent the header without a token before.
 
 ## 0.1.1 (2026-12-29)
 
