@@ -19,7 +19,8 @@ val from_pretrained : ?auth_token:string -> string -> t
 
     @param auth_token
       a Hugging Face access token, needed for gated models such as Gemma 3. Defaults to the
-      [HF_TOKEN] environment variable.
+      [HF_TOKEN] environment variable. With [""], from either, the request is sent without a
+      token; an empty argument does not fall back to the variable.
     @raise Failure if the download fails or the tokenizer format is unsupported. *)
 
 val encode : t -> string -> int array
@@ -39,3 +40,9 @@ val token_to_id : t -> string -> int option
 
 val id_to_token : t -> int -> string option
 (** [id_to_token t id] is the token with the ID [id], or [None] if there is none. *)
+
+module For_tests : sig
+  val from_pretrained : server:string -> cache_dir:string -> ?auth_token:string -> string -> t
+  (** {!Bpe.from_pretrained} with another server, given as the start of a URL, and another cache
+      directory. *)
+end

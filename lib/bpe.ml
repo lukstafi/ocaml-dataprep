@@ -663,30 +663,38 @@ let load path =
 let sanitize_model_id model_id =
   String.map (fun c -> if c = '/' then '-' else c) model_id
 
-let from_pretrained ?auth_token model_id =
-  let url = Printf.sprintf "https://huggingface.co/%s/resolve/main/tokenizer.json" model_id in
-  let cache_dir = Dataset_utils.get_cache_dir "tokenizers" in
+let from_pretrained_at ~server ~cache_dir ?auth_token model_id =
+  let url = Printf.sprintf "%s/%s/resolve/main/tokenizer.json" server model_id in
   let sanitized = sanitize_model_id model_id in
-  let dest_dir = cache_dir ^ sanitized in
+  let dest_dir = Filename.concat cache_dir sanitized in
   let dest_path = Filename.concat dest_dir "tokenizer.json" in
 
   if not (Sys.file_exists dest_path) then begin
     Dataset_utils.mkdir_p dest_dir;
     let token = match auth_token with
       | Some t -> Some t
-      | None -> try Some (Sys.getenv "HF_TOKEN") with Not_found -> None
+      | None -> Sys.getenv_opt "HF_TOKEN"
     in
     match token with
+    (* A CI job that takes HF_TOKEN from a secret that does not exist has it set to "". *)
+    | None | Some "" ->
+      Dataset_utils.download_file url dest_path
     | Some t ->
       Dataset_utils.download_file_with_headers
         ~headers:[Printf.sprintf "Authorization: Bearer %s" t]
         url dest_path
-    | None ->
-      Dataset_utils.download_file url dest_path
   end else
     Printf.printf "Found cached tokenizer %s.\n%!" dest_path;
 
   load dest_path
+
+let from_pretrained ?auth_token model_id =
+  from_pretrained_at ~server:"https://huggingface.co"
+    ~cache_dir:(Dataset_utils.get_cache_dir "tokenizers") ?auth_token model_id
+
+module For_tests = struct
+  let from_pretrained = from_pretrained_at
+end
 
 (* --------------------------------------------------------------------------
    Encode

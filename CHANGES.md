@@ -1,3 +1,8 @@
+## 0.1.2 (unreleased)
+
+- `Bpe.from_pretrained` sends no `Authorization` header when the token is the empty string. The token
+  is `~auth_token` if given, otherwise `HF_TOKEN`. It sent the header without a token before.
+
 ## 0.1.1 (2026-12-29)
 
 - Reject CIFAR-10 batches with the wrong record count. MNIST and Fashion-MNIST publish

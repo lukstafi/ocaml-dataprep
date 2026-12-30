@@ -1,7 +1,12 @@
 (test
  (name test_bpe)
  (modules test_bpe)
- (libraries dataprep yojson uutf))
+ (libraries dataprep yojson uutf)
+ (deps
+  ; The test reads both. If they were not declared, dune would skip it in silence after a run with
+  ; other values.
+  (env_var RUN_INTEGRATION_TESTS)
+  (env_var HF_TOKEN)))
 
 (test
  (name test_rand)
