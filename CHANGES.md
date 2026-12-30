@@ -2,6 +2,10 @@
 
 - `Bpe.from_pretrained` sends no `Authorization` header when the token is the empty string. The token
   is `~auth_token` if given, otherwise `HF_TOKEN`. It sent the header without a token before.
+- What a killed download, extraction or decompression leaves in the cache, `dataprep-*.part`, is
+  removed by the next one that writes to the same directory. The files of a living process are not
+  touched: it holds a lock. What version 0.1.1 or older left has no lock and stays; delete it by
+  hand when no process is writing.
 
 ## 0.1.1 (2026-12-29)
 
