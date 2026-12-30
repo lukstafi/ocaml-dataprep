@@ -579,11 +579,14 @@ let made_up_token = "made-up-token"
 let made_up_header =
   "Authorization: Bearer " ^ made_up_token ^ {| "quoted" \back\\slash \n $HOME %PATH% #'end\|}
 
-let start_download ?(argument = download_argument) ?(stdout = Unix.stdout) ?(stderr = Unix.stderr)
-    url dest_path =
+(* This program, in the mode that [argument] selects. *)
+let start_child ?(stdout = Unix.stdout) ?(stderr = Unix.stderr) argument first second =
   Unix.create_process Sys.executable_name
-    [| Sys.executable_name; argument; url; dest_path |]
+    [| Sys.executable_name; argument; first; second |]
     Unix.stdin stdout stderr
+
+let start_download ?(argument = download_argument) ?stdout ?stderr url dest_path =
+  start_child ?stdout ?stderr argument url dest_path
 
 let check_contents what path expected =
   if read_file path <> expected then failwith (what ^ ": wrong contents of the downloaded file")
@@ -1002,11 +1005,6 @@ let kill_extraction pid checking_path =
   kill pid;
   Sys.remove checking_path
 
-let start_extraction ?(stderr = Unix.stderr) argument cache_dir checking_path =
-  Unix.create_process Sys.executable_name
-    [| Sys.executable_name; argument; cache_dir; checking_path |]
-    Unix.stdin Unix.stdout stderr
-
 (* In a process of its own, since this one has threads. *)
 let extract_after_killed_fork cache_dir checking_path =
   match Unix.fork () with
@@ -1020,14 +1018,14 @@ let check_killed_fork () =
     with_cache_dir (fun dir ->
         write_cifar_archive dir;
         expect_success "extraction after a killed fork"
-          (start_extraction fork_argument dir (Filename.concat dir "checking"));
+          (start_child fork_argument dir (Filename.concat dir "checking"));
         check_entries dir [ cifar_archive_name; cifar_dir_name ])
 
 let check_killed_extraction () =
   with_cache_dir (fun dir ->
       write_cifar_archive dir;
       let checking_path = Filename.concat dir "checking" in
-      kill_extraction (start_extraction extract_argument dir checking_path) checking_path;
+      kill_extraction (start_child extract_argument dir checking_path) checking_path;
       if List.length (sorted_entries dir) <> 2 then
         failwith "expected the leftover of the killed process beside the archive";
       check_cifar_records (load_cifar dir);
@@ -1042,7 +1040,7 @@ let check_failed_extraction () =
       let start argument =
         let stderr = Unix.openfile errors_path [ O_WRONLY; O_CREAT; O_TRUNC; O_CLOEXEC ] 0o600 in
         Fun.protect ~finally:(fun () -> Unix.close stderr) (fun () ->
-            start_extraction ~stderr argument dir checking_path)
+            start_child ~stderr argument dir checking_path)
       in
       (* The status of an uncaught exception. *)
       let expected = "the extracting process ended early: exit status 2" in
