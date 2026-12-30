@@ -105,26 +105,134 @@ let regular_file_exists ~role path =
   | Unix.S_LNK when links_to_regular () -> true
   | _ -> failwith (Printf.sprintf "%s %s is not a regular file" role path)
 
-(* Calls [f ~publish part_path oc] on a new temporary sibling of [path], which [publish] renames to
-   [path]. Each writer needs a file of its own so concurrent calls cannot publish each other's
-   partial output, and a killed process leaves nothing that a later call takes for complete. [oc]
-   must be closed before [publish], for Windows. *)
-let with_part_file path f =
-  let part_path, oc =
-    Filename.open_temp_file ~temp_dir:(Filename.dirname path) ~mode:[ Open_binary ] ~perms:0o666
-      "dataprep-" ".part"
-  in
-  let published = ref false in
-  let publish () =
-    Sys.rename part_path path;
-    published := true
-  in
+(* Links are removed, never followed. Another process may be removing the same tree, so each entry
+   may be missing; when this returns, [path] is gone. *)
+let rec remove_tree path =
+  try
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
+        Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+        Unix.rmdir path
+    | _ -> Unix.unlink path
+  with Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+
+(* Each writer has a staging directory of its own, [dataprep-*.part], beside its target. In it are
+   [content], the file or directory that is renamed to the target, and [lock], a file that the
+   writer keeps locked. The system releases the lock when the process ends, however it ends, so a
+   lock that can be taken shows that no writer is left. [lock] is not a file that is renamed or that
+   a child process writes, because closing any descriptor of a locked file releases the lock on
+   Unix, and because on Windows the lock would keep the system curl out. *)
+let content_path staging_dir = Filename.concat staging_dir "content"
+let lock_path staging_dir = Filename.concat staging_dir "lock"
+let staging_prefix = "dataprep-"
+let staging_suffix = ".part"
+
+(* On Unix, a process can always take its own locks, and loses them when it closes the file. So it
+   must know its own directories, those of its other threads and domains, by their name. The random
+   number is for process ids that repeat, as in containers. A forked child has the same number, but
+   not the locks. *)
+let own_staging_prefix =
+  let random = Random.State.bits (Random.State.make_self_init ()) in
+  fun () -> Printf.sprintf "%s%08x-%d-" staging_prefix random (Unix.getpid ())
+
+(* Written once the lock is held: without it, a free lock tells nothing, since the writer may not
+   have come to it or its file system may have no locks. It names the machine because on
+   some network file systems the locks of other machines do not show; there, machines of the same
+   name are not told apart. *)
+let lock_mark () = "locked on " ^ Unix.gethostname ()
+
+(* The lock lasts until the descriptor is closed. A writer that gets no lock works without one, and
+   what it leaves is never removed. *)
+let lock_staging_dir staging_dir =
+  match
+    Unix.openfile (lock_path staging_dir) [ O_RDWR; O_CREAT; O_EXCL; O_CLOEXEC ] 0o600
+  with
+  | exception Unix.Unix_error _ -> None
+  | fd ->
+      (try
+         Unix.lockf fd F_TLOCK 1;
+         let mark = lock_mark () in
+         ignore (Unix.write_substring fd mark 0 (String.length mark))
+       with Unix.Unix_error _ -> ());
+      Some fd
+
+let is_abandoned staging_dir =
+  let lock = lock_path staging_dir in
+  (* An empty file is not even locked here, since its writer may be about to lock it. *)
+  let is_marked { Unix.st_kind; st_size; _ } = st_kind = S_REG && st_size > 0 in
+  try
+    (Unix.lstat staging_dir).st_kind = S_DIR
+    && is_marked (Unix.lstat lock)
+    &&
+    let fd = Unix.openfile lock [ O_RDWR; O_CLOEXEC ] 0 in
+    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+        Unix.lockf fd F_TLOCK 1;
+        let buffer = Bytes.create 1024 in
+        let length = Unix.read fd buffer 0 (Bytes.length buffer) in
+        Bytes.sub_string buffer 0 length = lock_mark ())
+  with Unix.Unix_error _ -> false
+
+(* The lock file goes only once the content is gone, so that what an interrupted or failed removal
+   leaves is still known as abandoned. *)
+let remove_staging_dir staging_dir =
+  try
+    remove_tree (content_path staging_dir);
+    remove_tree (lock_path staging_dir);
+    Unix.rmdir staging_dir
+  with Unix.Unix_error _ | Sys_error _ -> ()
+
+(* Another directory is the caller's, also when a symlink or [..] leads to it from the cache. *)
+let is_in_cache dir =
+  let resolve dir = Filename.concat (Unix.realpath dir) "" in
+  try String.starts_with ~prefix:(resolve Xdg.cache_base) (resolve dir)
+  with Unix.Unix_error _ -> false
+
+(* Names of [own_staging_prefix], of any process. Version 0.1.1 has [dataprep-XXXXXX.part], where an
+   extracted archive may have entries with the names of ours. *)
+let is_staging_name name =
+  match String.split_on_char '-' name with
+  | [ _; _random; _pid; _ ] ->
+      String.starts_with ~prefix:staging_prefix name
+      && String.ends_with ~suffix:staging_suffix name
+  | _ -> false
+
+let remove_abandoned dir =
+  if is_in_cache dir then
+    let own_prefix = own_staging_prefix () in
+    let names = try Sys.readdir dir with Sys_error _ -> [||] in
+    Array.iter
+      (fun name ->
+        let staging_dir = Filename.concat dir name in
+        if is_staging_name name
+           && (not (String.starts_with ~prefix:own_prefix name))
+           && is_abandoned staging_dir
+        then remove_staging_dir staging_dir)
+      names
+
+(* Calls [f content_path], where nothing exists yet, for a target in [parent]. Concurrent calls
+   cannot publish each other's partial output, and a killed process leaves nothing that a later call
+   takes for complete. *)
+let with_staging_dir parent f =
+  remove_abandoned parent;
+  let staging_dir = Filename.temp_dir ~temp_dir:parent (own_staging_prefix ()) staging_suffix in
+  let lock = lock_staging_dir staging_dir in
   Fun.protect
     ~finally:(fun () ->
-      close_out_noerr oc;
-      (* Once renamed, the temporary name may belong to another writer. *)
-      if not !published then try Sys.remove part_path with Sys_error _ -> ())
-    (fun () -> f ~publish part_path oc)
+      (* First, since Windows does not remove an open file. *)
+      Option.iter Unix.close lock;
+      remove_staging_dir staging_dir)
+    (fun () -> f (content_path staging_dir))
+
+(* Calls [f ~publish part_path oc] on a new temporary file, which [publish] renames to [path]. [oc]
+   must be closed before [publish], for Windows. *)
+let with_part_file path f =
+  with_staging_dir (Filename.dirname path) (fun part_path ->
+      let oc =
+        open_out_gen [ Open_wronly; Open_creat; Open_excl; Open_binary ] 0o666 part_path
+      in
+      Fun.protect
+        ~finally:(fun () -> close_out_noerr oc)
+        (fun () -> f ~publish:(fun () -> Sys.rename part_path path) part_path oc))
 
 (* Calls [publish] of {!with_part_file} unless the target exists, and returns whether it did. On
    Windows, the rename fails when another process has just published the file and has it open. *)
@@ -382,14 +490,6 @@ let ensure_extracted_archive ~url ~archive_path ~extract_dir ~check_file =
         (Printf.sprintf "Extraction failed, %s not found after extraction." check_file_full_path))
   else Printf.printf "Found extracted file %s.\n%!" check_file_full_path
 
-(* Links are removed, never followed. *)
-let rec remove_tree path =
-  match (Unix.lstat path).Unix.st_kind with
-  | Unix.S_DIR ->
-      Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
-      Unix.rmdir path
-  | _ -> Unix.unlink path
-
 let ensure_extracted_dir ~url ~archive_path ~target_dir ~check =
   let target_exists () =
     (* [lstat], so that a dangling symlink is refused before the download. *)
@@ -415,14 +515,10 @@ let ensure_extracted_dir ~url ~archive_path ~target_dir ~check =
     ensure_file url archive_path;
     let parent = Filename.dirname target_dir in
     mkdir_p parent;
-    (* Each writer needs its own sibling directory so concurrent calls cannot publish each
-       other's partial output. *)
-    let staging_dir = Filename.temp_dir ~temp_dir:parent "dataprep-" ".part" in
-    Fun.protect
-      ~finally:(fun () -> try remove_tree staging_dir with Unix.Unix_error _ | Sys_error _ -> ())
-      (fun () ->
-        extract_archive ~archive_path ~extract_dir:staging_dir;
-        let staged_dir = Filename.concat staging_dir (Filename.basename target_dir) in
+    with_staging_dir parent (fun content_dir ->
+        Sys.mkdir content_dir 0o700;
+        extract_archive ~archive_path ~extract_dir:content_dir;
+        let staged_dir = Filename.concat content_dir (Filename.basename target_dir) in
         (match check_dir Unix.lstat staged_dir with
         | Ok () -> ()
         | Error reason ->

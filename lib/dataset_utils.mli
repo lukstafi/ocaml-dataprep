@@ -18,15 +18,41 @@ val mkdir_p : string -> unit
 
     @raise Failure if a component of [path] exists and is not a directory, or cannot be created. *)
 
+(** {2:temporary_files Temporary files}
+
+    {!download_file}, {!ensure_extracted_dir} and {!ensure_decompressed_gz} write to a temporary
+    directory of their own, [dataprep-*.part] in the directory of their target, and remove it when
+    they end. A process that is killed leaves it there, and an unfinished CIFAR-10 download may have
+    more than 100 MB. Below the directory of {!get_cache_dir}, the next of these calls that writes
+    to the same directory removes it.
+
+    The writer keeps the file [lock] in its temporary directory locked, and only a directory whose
+    lock is free is removed, however old it is. These are never removed, and may be deleted by hand
+    when no process is writing:
+    - what is outside the cache, since that directory is the caller's, even if a symlink in the
+      cache leads to it;
+    - what version 0.1.1 or older left, known by its shorter name [dataprep-XXXXXX.part];
+    - what a machine with another host name, which is in [lock], left on a shared file system; so a
+      machine that changes its name does not remove what it left before;
+    - what was left on a file system without locks: the writer goes on without one, and then [lock]
+      is empty;
+    - an entry of that name that is not a directory with a regular file [lock], such as a symlink.
+
+    Some network file systems do not show the locks of one machine to another. There, the machines
+    and containers that share a cache must have distinct host names that do not change: one of the
+    same name takes the lock for free, and removes what the other is writing.
+
+    On Windows, a file that a process still has open, such as a [curl] or [tar] command that outlives
+    the killed process, stays until a later call. *)
+
 (** {1 Downloading} *)
 
 val download_file : string -> string -> unit
 (** [download_file url dest_path] downloads [url] to [dest_path], creating its parent directories.
 
     Each call writes to a temporary file of its own beside [dest_path] and renames it once complete,
-    so neither an interrupted nor a concurrent download leaves a partial [dest_path]. A process
-    killed during the download may leave its temporary file [dataprep-*.part], which later calls
-    ignore.
+    so neither an interrupted nor a concurrent download leaves a partial [dest_path]. For what a
+    killed process leaves, see {!section-temporary_files}.
 
     The [CURL_CA_BUNDLE] and [SSL_CERT_FILE] environment variables are honored when they name an
     existing certificate bundle; without one, libcurl uses the certificate store of the system on
@@ -102,8 +128,8 @@ val ensure_extracted_dir :
     If [target_dir] does not exist, [url] is downloaded to [archive_path] unless that exists, and the
     archive, of the kind {!ensure_extracted_archive} supports, is extracted into a temporary sibling
     of [target_dir]. The directory in it that has the base name of [target_dir] is renamed to
-    [target_dir] once [check] accepts it. A process killed during extraction may leave the temporary
-    directory [dataprep-*.part], which later calls ignore.
+    [target_dir] once [check] accepts it. For what a killed process leaves, see
+    {!section-temporary_files}.
 
     What already has the name [target_dir] is never changed or deleted. A directory, or a symlink to
     one, is reused if [check] accepts it. Anything else is refused. The same holds for what another
@@ -120,8 +146,8 @@ val ensure_decompressed_gz : gz_path:string -> target_path:string -> bool
     a temporary sibling of [target_path] and renames it after successful decompression.
     An existing regular [target_path] or symlink to a regular file is reused. So is one that another
     process creates during the decompression: it is looked for just before the rename, and again if
-    the rename fails. A file that appears between the look and the rename may be replaced. A process
-    killed during decompression may leave a temporary file, which later calls ignore.
+    the rename fails. A file that appears between the look and the rename may be replaced. For what
+    a killed process leaves, see {!section-temporary_files}.
 
     @return [false] if neither file exists, [true] otherwise.
     @raise Failure if [gz_path] cannot be read or is not valid gzip data, if the decompressed file

@@ -462,7 +462,10 @@ let check_gzip_in_progress ~taken () =
                     with exn -> Error exn
         in
         let outputs () = List.filter (( <> ) "data.gz") (sorted_entries dir) in
-        let written name = (Unix.stat (Filename.concat dir name)).Unix.st_size > 0 in
+        let written name =
+          let content = Filename.concat (Filename.concat dir name) "content" in
+          Sys.file_exists content && (Unix.stat content).Unix.st_size > 0
+        in
         let half = String.length gzip / 2 in
         let run () =
           let thread = Thread.create decompress () in
@@ -618,11 +621,11 @@ let check_two_finish () =
       check_contents "second of two" dest_path first.contents;
       check_entries dir [ "data" ])
 
+let kill pid =
+  Unix.kill pid Sys.sigkill;
+  ignore (Unix.waitpid [] pid)
+
 let check_one_killed () =
-  let kill pid =
-    Unix.kill pid Sys.sigkill;
-    ignore (Unix.waitpid [] pid)
-  in
   let check_survivor dir dest_path contents =
     check_contents "survivor" dest_path contents;
     (* A later load finds the complete file and does not need the server. *)
@@ -936,37 +939,174 @@ let check_download_destination () =
         check_contents "file behind the symlink" (path "real") "mine";
         check_entries dir [ "dangling"; "fifo"; "link"; "loop"; "real" ])
 
-(* The standard output of the download is a full pipe, so that it waits between the rename and the
-   end of the call, while its temporary name goes to another writer. *)
-let check_reused_part_name () =
+(* Files that a killed process leaves. The cache is below the current directory, in the sandbox. *)
+
+let with_cache_dir f =
+  let parent = Dataset_utils.get_cache_dir "tests" in
+  Dataset_utils.mkdir_p parent;
+  let dir = Filename.temp_dir ~temp_dir:parent "leftovers-" "" in
+  Fun.protect ~finally:(fun () -> remove_tree dir) (fun () -> f dir)
+
+(* A call that writes to [dir], and so looks for leftovers there. *)
+let download_small dir name =
+  Dataset_utils.download_file
+    (serve [ (fun socket -> send_header socket 5; send socket "small") ])
+    (Filename.concat dir name)
+
+(* Returns the name of the staging directory too, the only new entry. *)
+let start_paused_download dir name =
+  let before = sorted_entries dir in
+  let download = paused 'a' in
+  let pid = start_download (serve [ send_paused download ]) (Filename.concat dir name) in
+  Semaphore.Binary.acquire download.half_sent;
+  match List.filter (fun entry -> not (List.mem entry before)) (sorted_entries dir) with
+  | [ staging ] -> (download, pid, staging)
+  | _ -> failwith "expected one new temporary directory"
+
+let check_killed_download () =
+  with_cache_dir (fun dir ->
+      let killed, killed_pid, _ = start_paused_download dir "killed" in
+      let living, living_pid, staging = start_paused_download dir "living" in
+      kill killed_pid;
+      download_small dir "small";
+      check_entries dir [ "small"; staging ];
+      resume killed;
+      resume living;
+      expect_success "living beside a leftover" living_pid;
+      check_contents "living beside a leftover" (Filename.concat dir "living") living.contents;
+      check_entries dir [ "living"; "small" ])
+
+let extract_argument = "--extract-and-wait"
+let fork_argument = "--extract-after-killed-fork"
+
+let extract_and_wait cache_dir checking_path =
+  extract_cifar cache_dir ~check:(fun _ ->
+      write_file checking_path "";
+      while true do Unix.sleep 60 done;
+      Ok ())
+
+let kill_extraction pid checking_path =
+  while not (Sys.file_exists checking_path) do Thread.delay 0.01 done;
+  kill pid;
+  Sys.remove checking_path
+
+let start_extraction argument cache_dir checking_path =
+  Unix.create_process Sys.executable_name
+    [| Sys.executable_name; argument; cache_dir; checking_path |]
+    Unix.stdin Unix.stdout Unix.stderr
+
+(* In a process of its own, since this one has threads. *)
+let extract_after_killed_fork cache_dir checking_path =
+  match Unix.fork () with
+  | 0 -> extract_and_wait cache_dir checking_path
+  | pid ->
+      kill_extraction pid checking_path;
+      extract_cifar cache_dir ~check:(fun _ -> Ok ())
+
+let check_killed_fork () =
   if not Sys.win32 then
-    with_download_dir (fun dir ->
-        let dest_path = Filename.concat dir "data" in
-        let download = paused 'a' in
-        let output, input = Unix.pipe ~cloexec:true () in
-        let pid = start_download ~stdout:input (serve [ send_paused download ]) dest_path in
-        Semaphore.Binary.acquire download.half_sent;
-        let part_path =
-          match sorted_entries dir with
-          | [ name ] -> Filename.concat dir name
-          | _ -> failwith "expected one temporary file"
-        in
-        Unix.set_nonblock input;
-        (try
-           while true do ignore (Unix.write_substring input "x" 0 1) done
-         with Unix.Unix_error ((Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) -> ());
-        (* The flag is shared with the child, whose writes must wait. *)
-        Unix.clear_nonblock input;
-        Unix.close input;
-        resume download;
-        while not (Sys.file_exists dest_path) do Thread.delay 0.01 done;
-        write_file part_path "other";
-        let buffer = Bytes.create 4096 in
-        while Unix.read output buffer 0 (Bytes.length buffer) > 0 do () done;
-        Unix.close output;
-        expect_success "reused temporary name" pid;
-        check_contents "reused temporary name" dest_path download.contents;
-        check_contents "temporary file of another writer" part_path "other")
+    with_cache_dir (fun dir ->
+        write_cifar_archive dir;
+        expect_success "extraction after a killed fork"
+          (start_extraction fork_argument dir (Filename.concat dir "checking"));
+        check_entries dir [ cifar_archive_name; cifar_dir_name ])
+
+let check_killed_extraction () =
+  with_cache_dir (fun dir ->
+      write_cifar_archive dir;
+      let checking_path = Filename.concat dir "checking" in
+      kill_extraction (start_extraction extract_argument dir checking_path) checking_path;
+      if List.length (sorted_entries dir) <> 2 then
+        failwith "expected the leftover of the killed process beside the archive";
+      check_cifar_records (load_cifar dir);
+      check_entries dir [ cifar_archive_name; cifar_dir_name ])
+
+(* Nothing holds a lock here, so only what the entries are can protect them. *)
+let check_unknown_leftovers () =
+  with_cache_dir (fun dir ->
+      let staging name lock =
+        let path = Filename.concat dir name in
+        Unix.mkdir path 0o700;
+        write_file (Filename.concat path "content") "content";
+        Option.iter (write_file (Filename.concat path "lock")) lock
+      in
+      let this_host = "locked on " ^ Unix.gethostname () in
+      (* Of version 0.1.1: a download, and an extraction. *)
+      write_file (Filename.concat dir "dataprep-0a1b2c.part") "old";
+      staging "dataprep-0a1b2d.part" None;
+      (* Its archive has entries with the names of ours. *)
+      staging "dataprep-0a1b2e.part" (Some this_host);
+      staging "dataprep-01234567-89-000001.part" (Some "");
+      staging "dataprep-01234567-89-000002.part" (Some (this_host ^ "-2"));
+      staging "other-01234567-89-000003.part" (Some this_host);
+      staging "dataprep-01234567-89-000004" (Some this_host);
+      let kept = sorted_entries dir in
+      staging "dataprep-01234567-89-000005.part" (Some this_host);
+      download_small dir "small";
+      check_entries dir ("small" :: kept);
+      List.iter
+        (fun name ->
+          let path = Filename.concat dir name in
+          if Sys.is_directory path then
+            check_contents name (Filename.concat path "content") "content")
+        kept)
+
+(* The first removal fails on a file, and must leave the sign that lets the next one finish. *)
+let check_failed_removal () =
+  if not Sys.win32 && Unix.geteuid () <> 0 then
+    with_cache_dir (fun dir ->
+        let staging = "dataprep-01234567-89-000006.part" in
+        let content = Filename.concat (Filename.concat dir staging) "content" in
+        Dataset_utils.mkdir_p content;
+        write_file (Filename.concat content "file") "content";
+        write_file (Filename.concat (Filename.concat dir staging) "lock")
+          ("locked on " ^ Unix.gethostname ());
+        Unix.chmod content 0o500;
+        Fun.protect
+          ~finally:(fun () -> if Sys.file_exists content then Unix.chmod content 0o700)
+          (fun () ->
+            download_small dir "first";
+            check_entries dir [ "first"; staging ]);
+        download_small dir "second";
+        check_entries dir [ "first"; "second" ])
+
+(* On Unix, a process does not see its own locks, and would drop them by looking. *)
+let check_own_downloads () =
+  with_cache_dir (fun dir ->
+      let download = paused 'a' in
+      let url = serve [ send_paused download ] in
+      let dest_path = Filename.concat dir "data" in
+      let result = ref (Error Exit) in
+      let run () =
+        result := try Ok (Dataset_utils.download_file url dest_path) with exn -> Error exn
+      in
+      let thread = Thread.create run () in
+      Semaphore.Binary.acquire download.half_sent;
+      let before = sorted_entries dir in
+      Fun.protect
+        ~finally:(fun () -> resume download; Thread.join thread)
+        (fun () ->
+          download_small dir "small";
+          let small = serve [ (fun socket -> send_header socket 5; send socket "small") ] in
+          expect_success "another process" (start_download small (Filename.concat dir "other"));
+          check_entries dir ("other" :: "small" :: before));
+      (match !result with Ok () -> () | Error exn -> raise exn);
+      check_contents "own download" dest_path download.contents;
+      check_entries dir [ "data"; "other"; "small" ])
+
+let check_leftover_outside_cache () =
+  with_download_dir (fun dir ->
+      let killed, pid, staging = start_paused_download dir "killed" in
+      kill pid;
+      resume killed;
+      download_small dir "small";
+      if not Sys.win32 then
+        with_cache_dir (fun cache_dir ->
+            let link = Filename.concat cache_dir "link" in
+            Unix.symlink dir link;
+            download_small link "linked";
+            Sys.remove (Filename.concat dir "linked"));
+      check_entries dir [ "small"; staging ])
 
 (* A download or a decompression that never stops must not hold a CI job until its timeout. *)
 let with_deadline check () =
@@ -1134,7 +1274,13 @@ let run_tests () =
       "token of a tokenizer download", with_deadline check_tokenizer_token;
       "full disk", with_deadline check_full_disk;
       "download destination", with_deadline check_download_destination;
-      "reused temporary name", with_deadline check_reused_part_name;
+      "leftover of a killed download", with_deadline check_killed_download;
+      "leftover of a killed extraction", with_deadline check_killed_extraction;
+      "leftover of a killed fork", with_deadline check_killed_fork;
+      "unknown leftovers", with_deadline check_unknown_leftovers;
+      "failed removal of a leftover", with_deadline check_failed_removal;
+      "two downloads of this process", with_deadline check_own_downloads;
+      "leftover outside the cache", with_deadline check_leftover_outside_cache;
       "Half_moons", check_half_moons;
       "Circles", check_circles; "unseeded generators", check_unseeded;
       "generators in two domains", check_two_domains; "Names", check_names ];
@@ -1149,6 +1295,10 @@ let () =
   match Sys.argv with
   | [| _; argument; url; dest_path |] when argument = download_argument ->
       Dataset_utils.download_file url dest_path
+  | [| _; argument; cache_dir; checking_path |] when argument = extract_argument ->
+      extract_and_wait cache_dir checking_path
+  | [| _; argument; cache_dir; checking_path |] when argument = fork_argument ->
+      extract_after_killed_fork cache_dir checking_path
   | [| _; argument; url; dest_path |] when argument = header_argument ->
       Dataset_utils.download_file_with_headers ~headers:[ made_up_header ] url dest_path
   | _ -> run_tests ()
