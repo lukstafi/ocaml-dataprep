@@ -7,6 +7,9 @@
   touched: it holds a lock. Machines that share a cache over a network file system that does not
   share locks must have distinct host names. What version 0.1.1 or older left has no lock and stays;
   delete it by hand when no process is writing.
+- On Windows, extraction works with GNU tar, such as the one of Git for Windows. It failed for an
+  absolute path, and below a directory whose name starts with a letter such as `t` or `n`, and the
+  message suggested that the archive was damaged.
 
 ## 0.1.1 (2026-12-29)
 

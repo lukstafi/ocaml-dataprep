@@ -441,9 +441,13 @@ let extract_archive ~archive_path ~extract_dir =
     let extract_success =
       if Sys.win32 || Sys.cygwin then (
         (* On Windows, try to use tar.exe if available (Windows 10+), otherwise fail gracefully *)
+        (* It may be the tar of Windows or GNU tar. GNU tar reads a backslash in the argument of [-C]
+           as the start of an escape sequence, and what precedes a colon in the name of the archive
+           as a host name. Neither option to turn this off is known to the tar of Windows. *)
+        let slashed_dir = String.map (function '\\' -> '/' | c -> c) extract_dir in
         let command =
-          Printf.sprintf "tar.exe -xzf %s -C %s" (Filename.quote archive_path)
-            (Filename.quote extract_dir)
+          Printf.sprintf "tar.exe -xzf - -C %s < %s" (Filename.quote slashed_dir)
+            (Filename.quote archive_path)
         in
         Printf.printf "Executing: %s\n%!" command;
         try
