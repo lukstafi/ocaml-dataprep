@@ -986,14 +986,26 @@ let extract_and_wait cache_dir checking_path =
       Ok ())
 
 let kill_extraction pid checking_path =
-  while not (Sys.file_exists checking_path) do Thread.delay 0.01 done;
+  while not (Sys.file_exists checking_path) do
+    (* A child that has failed never writes the file. *)
+    (match Unix.waitpid [ WNOHANG ] pid with
+    | 0, _ -> ()
+    | _, status ->
+        let status =
+          match status with
+          | WEXITED code -> Printf.sprintf "exit status %d" code
+          | WSIGNALED signal | WSTOPPED signal -> Printf.sprintf "signal %d (OCaml number)" signal
+        in
+        failwith ("the extracting process ended early: " ^ status));
+    Thread.delay 0.01
+  done;
   kill pid;
   Sys.remove checking_path
 
-let start_extraction argument cache_dir checking_path =
+let start_extraction ?(stderr = Unix.stderr) argument cache_dir checking_path =
   Unix.create_process Sys.executable_name
     [| Sys.executable_name; argument; cache_dir; checking_path |]
-    Unix.stdin Unix.stdout Unix.stderr
+    Unix.stdin Unix.stdout stderr
 
 (* In a process of its own, since this one has threads. *)
 let extract_after_killed_fork cache_dir checking_path =
@@ -1020,6 +1032,25 @@ let check_killed_extraction () =
         failwith "expected the leftover of the killed process beside the archive";
       check_cifar_records (load_cifar dir);
       check_entries dir [ cifar_archive_name; cifar_dir_name ])
+
+let check_failed_extraction () =
+  with_cache_dir (fun dir ->
+      (* A file in place of the directory, which the extraction refuses. *)
+      write_file (Filename.concat dir cifar_dir_name) "";
+      let checking_path = Filename.concat dir "checking" in
+      let errors_path = Filename.concat dir "errors" in
+      let start argument =
+        let stderr = Unix.openfile errors_path [ O_WRONLY; O_CREAT; O_TRUNC; O_CLOEXEC ] 0o600 in
+        Fun.protect ~finally:(fun () -> Unix.close stderr) (fun () ->
+            start_extraction ~stderr argument dir checking_path)
+      in
+      (* The status of an uncaught exception. *)
+      let expected = "the extracting process ended early: exit status 2" in
+      expect_failure expected (fun () -> kill_extraction (start extract_argument) checking_path);
+      if not Sys.win32 then (
+        ignore (Unix.waitpid [] (start fork_argument));
+        if not (contains ~sub:expected (read_file errors_path)) then
+          failwith "the status of the forked child was not reported"))
 
 (* Windows has a tar of its own, and Git for Windows brings GNU tar. The order of [PATH] decides
    which one runs. *)
@@ -1315,6 +1346,7 @@ let run_tests () =
       "leftover of a killed download", with_deadline check_killed_download;
       "leftover of a killed extraction", with_deadline check_killed_extraction;
       "leftover of a killed fork", with_deadline check_killed_fork;
+      "extraction that fails early", with_deadline check_failed_extraction;
       "unknown leftovers", with_deadline check_unknown_leftovers;
       "failed removal of a leftover", with_deadline check_failed_removal;
       "two downloads of this process", with_deadline check_own_downloads;
