@@ -31,13 +31,16 @@ val mkdir_p : string -> unit
     when no process is writing:
     - what is outside the cache, since that directory is the caller's, even if a symlink in the
       cache leads to it;
-    - what version 0.1.1 or older left: it wrote no [lock] file;
-    - what another machine left on a shared file system, known by the host name in [lock], since
-      some network file systems do not show locks between machines; so a machine that changes its
-      name does not remove what it left before;
+    - what version 0.1.1 or older left, known by its shorter name [dataprep-XXXXXX.part];
+    - what a machine with another host name, which is in [lock], left on a shared file system; so a
+      machine that changes its name does not remove what it left before;
     - what was left on a file system without locks: the writer goes on without one, and then [lock]
       is empty;
     - an entry of that name that is not a directory with a regular file [lock], such as a symlink.
+
+    Some network file systems do not show the locks of one machine to another. There, the machines
+    and containers that share a cache must have distinct host names that do not change: one of the
+    same name takes the lock for free, and removes what the other is writing.
 
     On Windows, a file that a process still has open, such as a [curl] or [tar] command that outlives
     the killed process, stays until a later call. *)

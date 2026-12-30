@@ -1034,14 +1034,41 @@ let check_unknown_leftovers () =
       (* Of version 0.1.1: a download, and an extraction. *)
       write_file (Filename.concat dir "dataprep-0a1b2c.part") "old";
       staging "dataprep-0a1b2d.part" None;
-      staging "dataprep-01234567-000001.part" (Some "");
-      staging "dataprep-01234567-000002.part" (Some (this_host ^ "-2"));
-      staging "other-01234567-000003.part" (Some this_host);
-      staging "dataprep-01234567-000004" (Some this_host);
+      (* Its archive has entries with the names of ours. *)
+      staging "dataprep-0a1b2e.part" (Some this_host);
+      staging "dataprep-01234567-89-000001.part" (Some "");
+      staging "dataprep-01234567-89-000002.part" (Some (this_host ^ "-2"));
+      staging "other-01234567-89-000003.part" (Some this_host);
+      staging "dataprep-01234567-89-000004" (Some this_host);
       let kept = sorted_entries dir in
-      staging "dataprep-01234567-000005.part" (Some this_host);
+      staging "dataprep-01234567-89-000005.part" (Some this_host);
       download_small dir "small";
-      check_entries dir ("small" :: kept))
+      check_entries dir ("small" :: kept);
+      List.iter
+        (fun name ->
+          let path = Filename.concat dir name in
+          if Sys.is_directory path then
+            check_contents name (Filename.concat path "content") "content")
+        kept)
+
+(* The first removal fails on a file, and must leave the sign that lets the next one finish. *)
+let check_failed_removal () =
+  if not Sys.win32 && Unix.geteuid () <> 0 then
+    with_cache_dir (fun dir ->
+        let staging = "dataprep-01234567-89-000006.part" in
+        let content = Filename.concat (Filename.concat dir staging) "content" in
+        Dataset_utils.mkdir_p content;
+        write_file (Filename.concat content "file") "content";
+        write_file (Filename.concat (Filename.concat dir staging) "lock")
+          ("locked on " ^ Unix.gethostname ());
+        Unix.chmod content 0o500;
+        Fun.protect
+          ~finally:(fun () -> if Sys.file_exists content then Unix.chmod content 0o700)
+          (fun () ->
+            download_small dir "first";
+            check_entries dir [ "first"; staging ]);
+        download_small dir "second";
+        check_entries dir [ "first"; "second" ])
 
 (* On Unix, a process does not see its own locks, and would drop them by looking. *)
 let check_own_downloads () =
@@ -1251,6 +1278,7 @@ let run_tests () =
       "leftover of a killed extraction", with_deadline check_killed_extraction;
       "leftover of a killed fork", with_deadline check_killed_fork;
       "unknown leftovers", with_deadline check_unknown_leftovers;
+      "failed removal of a leftover", with_deadline check_failed_removal;
       "two downloads of this process", with_deadline check_own_downloads;
       "leftover outside the cache", with_deadline check_leftover_outside_cache;
       "Half_moons", check_half_moons;

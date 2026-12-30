@@ -105,13 +105,16 @@ let regular_file_exists ~role path =
   | Unix.S_LNK when links_to_regular () -> true
   | _ -> failwith (Printf.sprintf "%s %s is not a regular file" role path)
 
-(* Links are removed, never followed. *)
+(* Links are removed, never followed. Another process may be removing the same tree, so each entry
+   may be missing; when this returns, [path] is gone. *)
 let rec remove_tree path =
-  match (Unix.lstat path).Unix.st_kind with
-  | Unix.S_DIR ->
-      Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
-      Unix.rmdir path
-  | _ -> Unix.unlink path
+  try
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
+        Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+        Unix.rmdir path
+    | _ -> Unix.unlink path
+  with Unix.Unix_error (Unix.ENOENT, _, _) -> ()
 
 (* Each writer has a staging directory of its own, [dataprep-*.part], beside its target. In it are
    [content], the file or directory that is renamed to the target, and [lock], a file that the
@@ -134,7 +137,8 @@ let own_staging_prefix =
 
 (* Written once the lock is held: without it, a free lock tells nothing, since the writer may not
    have come to it or its file system may have no locks. It names the machine because on
-   some network file systems the locks of other machines do not show. *)
+   some network file systems the locks of other machines do not show; there, machines of the same
+   name are not told apart. *)
 let lock_mark () = "locked on " ^ Unix.gethostname ()
 
 (* The lock lasts until the descriptor is closed. A writer that gets no lock works without one, and
@@ -168,15 +172,12 @@ let is_abandoned staging_dir =
         Bytes.sub_string buffer 0 length = lock_mark ())
   with Unix.Unix_error _ -> false
 
-(* The lock file goes after the content, so that what an interrupted or failed removal leaves is
-   still known as abandoned. *)
+(* The lock file goes only once the content is gone, so that what an interrupted or failed removal
+   leaves is still known as abandoned. *)
 let remove_staging_dir staging_dir =
-  let if_present remove path =
-    try remove path with Unix.Unix_error (Unix.ENOENT, _, _) -> ()
-  in
   try
-    if_present remove_tree (content_path staging_dir);
-    if_present Unix.unlink (lock_path staging_dir);
+    remove_tree (content_path staging_dir);
+    remove_tree (lock_path staging_dir);
     Unix.rmdir staging_dir
   with Unix.Unix_error _ | Sys_error _ -> ()
 
@@ -186,6 +187,15 @@ let is_in_cache dir =
   try String.starts_with ~prefix:(resolve Xdg.cache_base) (resolve dir)
   with Unix.Unix_error _ -> false
 
+(* Names of [own_staging_prefix], of any process. Version 0.1.1 has [dataprep-XXXXXX.part], where an
+   extracted archive may have entries with the names of ours. *)
+let is_staging_name name =
+  match String.split_on_char '-' name with
+  | [ _; _random; _pid; _ ] ->
+      String.starts_with ~prefix:staging_prefix name
+      && String.ends_with ~suffix:staging_suffix name
+  | _ -> false
+
 let remove_abandoned dir =
   if is_in_cache dir then
     let own_prefix = own_staging_prefix () in
@@ -193,8 +203,7 @@ let remove_abandoned dir =
     Array.iter
       (fun name ->
         let staging_dir = Filename.concat dir name in
-        if String.starts_with ~prefix:staging_prefix name
-           && String.ends_with ~suffix:staging_suffix name
+        if is_staging_name name
            && (not (String.starts_with ~prefix:own_prefix name))
            && is_abandoned staging_dir
         then remove_staging_dir staging_dir)
